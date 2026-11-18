@@ -1,9 +1,19 @@
-paddlepaddle-gpu>=2.6.0; platform_system != "Darwin"
-paddlepaddle>=2.6.0; platform_system == "Darwin"
-safetensors>=0.4.0
+# PC (Windows / Linux x86) - see docs/JETSON.md for the Jetson Orin Nano.
+#
+# Plate OCR runs on ONNX Runtime (models/plate_ocr.onnx). onnxruntime-gpu
+# uses the CUDA libraries that come with PyTorch, and falls back to the CPU.
+onnxruntime-gpu>=1.20; platform_system != "Darwin"
+onnxruntime>=1.20; platform_system == "Darwin"
 opencv-python>=4.8.0
 numpy>=1.21.0
 PyYAML>=6.0
 # Plate detection + vehicle classification (lpr.py, vehicle_test.py)
 torch>=2.0.0
 ultralytics>=8.0.0
+# ByteTrack (anpr.py vehicle tracking); Ultralytics would otherwise try to
+# pip-install it on first use, which fails on an offline lab PC.
+lap>=0.5.12
+#
+# Only for the old Paddle OCR backend (OCR_BACKEND = "paddle"):
+#   pip install paddlepaddle-gpu safetensors
+# Only to re-create models/plate_ocr.onnx: requirements-export.txt

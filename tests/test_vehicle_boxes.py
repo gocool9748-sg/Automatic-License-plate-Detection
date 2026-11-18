@@ -25,7 +25,11 @@ import lpr  # noqa: E402
 @pytest.mark.parametrize("original, expected", [
     ("Sedan", "CAR"),
     ("Truck", "TRUCK"),
-    ("Mini-bus", "BUS"),
+    ("Mini-bus", "MINIBUS"),
+    ("Bus", "BUS"),
+    ("SUV", "SUV"),
+    ("LCV", "LCV"),
+    ("Bicycle", "BICYCLE"),
     ("Three-wheeler", "AUTO"),
     ("Two-wheeler", "BIKE"),
     ("Spaceship", "OTHER"),   # unknown classes fall back to OTHER

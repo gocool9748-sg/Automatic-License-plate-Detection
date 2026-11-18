@@ -8,10 +8,13 @@ import struct
 import json
 import subprocess
 import sys
+import signal
 import numpy as np
 import torch
 from collections import Counter, defaultdict
 from ultralytics import YOLO
+
+from ocr_engine import join_rows, split_rows, text_mask
 
 # ============================================================
 # REAL-TIME LPR - the pipeline engine
@@ -102,6 +105,56 @@ BANNER_OCR_WORDS = ("COLLEG", "OLLEG", "LLEGE", "EGE", "LLE")
 OCR_RETRY_GROWTH = 1.25
 
 # ============================================================
+# MODELS + DEPLOYMENT (PC or Jetson Orin Nano)
+# ============================================================
+# Every detector is loaded from the fastest file that exists for it:
+#   models/<name>.engine  TensorRT, built ON the Jetson (tools/export_jetson.py)
+#   models/<name>.onnx    ONNX
+#   models/<name>.pt      PyTorch (what you train)
+# To swap in a new model, put its file in models/ and point YOLO_WEIGHTS /
+# VEHICLE_WEIGHTS at it (and update VEHICLE_CLASS_MAP for its class names).
+PREFER_EXPORTED_MODELS = True
+
+# Plate OCR backend:
+#   "onnx"   models/plate_ocr.onnx, in this process, on GPU/TensorRT if there
+#            is one. Same readings as Paddle. Works on the PC and the Jetson.
+#   "paddle" the old separate Paddle process (src/awiros_worker.py)
+#   "auto"   onnx if models/plate_ocr.onnx exists, else paddle
+OCR_BACKEND = "auto"
+OCR_ONNX_MODEL = os.path.join(BASE_DIR, "models", "plate_ocr.onnx")
+OCR_DEVICE = "auto"            # "auto" / "trt" / "cuda" / "cpu"
+
+# Motorcycles, autos, tractors and the rear of many trucks/cars have TWO-ROW
+# plates. The OCR model reads many of them as a whole. Only when the whole
+# plate gives no valid reading at all, and the crop is at least
+# TWO_ROW_MIN_HEIGHT px tall, are its two rows put side by side and read as
+# one line. (On cb7.mp4 a looser rule added wrong votes for far-away bus
+# plates.) Two-row crops are also saved as hard cases for retraining.
+READ_TWO_ROW_PLATES = True
+TWO_ROW_MIN_HEIGHT = 36
+
+# No window (gate PC / Jetson running as a service). Stop with Ctrl+C or
+# `systemctl stop`.
+HEADLESS = False
+HEADLESS_STATUS_SECONDS = 30.0
+
+# IP camera on a Jetson: decode the RTSP stream with the hardware decoder via
+# GStreamer (needs JetPack's OpenCV, which is built with GStreamer).
+# "auto" = only on a Jetson.
+USE_GSTREAMER = "auto"
+CAMERA_CODEC = "h264"          # "h264" or "h265" - what the camera sends
+CAMERA_LATENCY_MS = 200
+
+# Runs on a VIDEO FILE write to outputs/test_runs/<video>_<time>/ instead of
+# the real gate register, so testing never mixes with real gate entries.
+SEPARATE_TEST_OUTPUTS = True
+
+# Save hard cases (low-confidence reads, plates that never became readable)
+# to outputs/dataset/ - label them and retrain the models on your own gate.
+SAVE_HARD_CASES = True
+HARD_CASE_MAX_CONFIDENCE = 85  # a logged plate below this is a hard case
+
+# ============================================================
 # VEHICLE CLASSIFICATION - UVH-26 INDIAN TRAFFIC MODEL
 # ============================================================
 VEHICLE_WEIGHTS = os.path.join(BASE_DIR, "models", "uvh26_vehicle.pt")
@@ -116,6 +169,27 @@ VEHICLE_INFER_EVERY_N_FRAMES = 3   # vehicle boxes are tracked + held, so every 
 # (Ignored automatically on CPU, and switched off if the GPU refuses it.)
 USE_HALF_PRECISION = True
 HALF = False                 # set at startup from USE_HALF_PRECISION + the device
+
+
+def yolo_precision():
+    """Extra YOLO arguments for FP16. Nothing when FP16 is off (passing
+    half=False made newer Ultralytics print a deprecation warning on every
+    frame). Newer versions call it quantize=16, older ones half=True."""
+    if not HALF:
+        return {}
+    if "fp16" not in _PRECISION_CACHE:
+        kw = {"half": True}
+        try:
+            from ultralytics.cfg import DEFAULT_CFG_DICT
+            if "quantize" in DEFAULT_CFG_DICT:
+                kw = {"quantize": 16}
+        except Exception:
+            pass
+        _PRECISION_CACHE["fp16"] = kw
+    return _PRECISION_CACHE["fp16"]
+
+
+_PRECISION_CACHE = {}
 
 # Cap how many boxes the models may return (less work in NMS / post-processing).
 MAX_DET_PLATES = 20
@@ -137,8 +211,9 @@ VEHICLE_HOLD_CYCLES = 6        # inference cycles a lost vehicle box is kept
 VEHICLE_VOTE_DECAY = 0.97      # slow decay: type is decided over the whole approach
 
 # Reject "plates" that are really light text on a dark background (windshield
-# banners like COLLEGE BUS, destination boards). Real plates are dark text on a
-# light/yellow background. Set False if you need black-background plates.
+# banners like COLLEGE BUS, destination boards). Plates with a COLOURED dark
+# background (green EV, red temporary, blue diplomatic) and black rental
+# plates with yellow text are kept - see plate_is_dark_banner().
 REJECT_DARK_BACKGROUND_PLATES = True
 DARK_BANNER_MAX_MEAN = 100
 
@@ -149,24 +224,33 @@ RESULTS_LOG = os.path.join(OUTPUT_DIR, "results.log")
 
 VEHICLE_DEBUG_PRINT = False
 
+# Vehicle model class name -> the type written to the register. Swapping the
+# vehicle model? Map its class names here (unknown names become OTHER).
 VEHICLE_CLASS_MAP = {
     "Hatchback": "CAR",
     "Sedan": "CAR",
-    "SUV": "CAR",
-    "MUV": "CAR",
-    "Van": "CAR",
-    "LCV": "TRUCK",
+    "SUV": "SUV",
+    "MUV": "SUV",
+    "Van": "VAN",
+    "LCV": "LCV",               # light goods: Tata Ace, pickups
     "Truck": "TRUCK",
     "Bus": "BUS",
-    "Mini-bus": "BUS",
-    "Tempo-traveller": "BUS",
-    "tempo-traveller": "BUS",
+    "Mini-bus": "MINIBUS",
+    "Tempo-traveller": "MINIBUS",
+    "tempo-traveller": "MINIBUS",
     "Three-wheeler": "AUTO",
     "Two-wheeler": "BIKE",
-    "Bicycle": "BIKE",
-    "bicycle": "BIKE",
+    "Bicycle": "BICYCLE",
+    "bicycle": "BICYCLE",
     "Others": "OTHER",
 }
+
+# Vehicles that never carry a registration plate (no plate search on them).
+NO_PLATE_TYPES = {"BICYCLE"}
+
+# Small vehicles whose plate sits anywhere in the lower ~3/4 (motorcycle
+# front plate on the mudguard, auto plate below the headlight).
+SMALL_PLATE_TYPES = {"BIKE", "AUTO"}
 
 # OCR
 OCR_INTERVAL = 0.03   # was 0.08: at ~15 fps that skipped every 2nd frame
@@ -184,7 +268,7 @@ OCR_TARGET_WIDTH = 300         # upscale small plates to this width before OCR
 # is higher than this fraction of the vehicle box (0 = top, 1 = bottom) are
 # treated as false positives (e.g. the "COLLEGE BUS" windshield banner).
 PLATE_MIN_REL_Y = 0.65   # was 0.60. Real plates sit ~0.9, the banner ~0.5
-PLATE_REL_Y_TYPES = {"BUS", "TRUCK", "CAR"}
+PLATE_REL_Y_TYPES = {"BUS", "MINIBUS", "TRUCK", "LCV", "CAR", "SUV", "VAN"}
 
 # Detections that sit too high on a vehicle (banner, stickers, destination
 # board) are discarded outright instead of being "suspect but still OCR'd".
@@ -209,6 +293,18 @@ CLUSTER_LOGGED_REJOIN = 2.0   # an already-logged vehicle only absorbs reads thi
 CLUSTER_IDLE_FINALIZE = 2.0   # log a vehicle this long after its plate was last read...
 EVENT_FINALIZE_DELAY = 8.0    # ...or at most this long after it was first confirmed
 CLUSTER_PRUNE_AFTER = 300.0   # forget clusters idle this long
+# A vehicle backed by fewer than WEAK_SUPPORT reads is "weak": it is logged
+# only after CLUSTER_MATCH_WINDOW idle, and is dropped as a duplicate of a
+# stronger vehicle up to WEAK_MERGE_DIFF characters away.
+WEAK_SUPPORT = 10
+WEAK_MERGE_DIFF = 2
+WEAK_MERGE_LEAD = 2.0         # ...only if its reads began at most this long after the other's
+# A vehicle seen under 2+ track ids is confirmed once it has this many
+# pooled reads, even if no single track confirmed it.
+POOLED_READY_READINGS = 10
+# The same plate is logged again (exit, next visit) once this many seconds
+# have passed since it was last logged.
+REPEAT_LOG_AFTER = 300.0
 
 # Optional: one plate per line (e.g. your college bus fleet, '#' comments ok).
 # When the file exists, a decided plate that is a near-miss of exactly one known
@@ -224,6 +320,9 @@ ROI_UPSCALE_WIDTH = 1280
 ROI_CONF = 0.25   # 0.12 produced junk boxes on grille/headlights
 ROI_MAX_VEHICLES = 3
 ROI_MIN_VEHICLE_WIDTH = 120   # skip vehicles too far away to read a plate
+# Motorcycles / autos are narrow and their plate sits higher up the box.
+ROI_SMALL_BOTTOM_FRACTION = 0.75
+ROI_SMALL_MIN_VEHICLE_WIDTH = 60
 
 # Last-resort plate finder that does NOT use the YOLO plate model: looks for
 # dark-text-on-light blocks in the bottom of the vehicle. Used when the plate
@@ -266,10 +365,21 @@ MAX_OCR_FAILS = 50
 # OCR, but hidden until it produces a valid plate reading, and given up on sooner.
 SUSPECT_MAX_OCR_FAILS = 12
 
-# Draw EVERY raw plate-model detection with its confidence, before any
-# filtering: MAGENTA = full-frame detector, CYAN rectangle = ROI search area,
-# ORANGE = ROI detections. Use this to see where the model is really firing.
-DEBUG_DRAW_RAW = True
+# DISPLAY
+# False (normal use): clean view. Only fresh vehicle boxes the model is sure
+# about (>= VEHICLE_DRAW_MIN_CONF) and plates that already have a reading.
+# True (debugging): also draw EVERY raw plate-model detection before any
+# filtering (MAGENTA = full-frame detector, CYAN rectangle = ROI search area,
+# ORANGE = ROI detections), plate boxes still "Reading...", and held/unsure
+# vehicle boxes. Use it to see where the models are really firing.
+# Only the drawing changes - detection, reading and logging are the same.
+SHOW_DEBUG = False
+VEHICLE_DRAW_MIN_CONF = 0.40
+
+# The window is shrunk to fit the screen when the video is bigger (e.g. a
+# 2560x1440 NVR recording on a 1920x1080 laptop). "auto" = fit this screen,
+# or a (width, height) limit in pixels. Detection always uses the full frame.
+DISPLAY_MAX_SIZE = "auto"
 
 # Real Indian state / UT codes. Garbage like "DR" is rejected.
 VALID_STATE_CODES = {
@@ -280,6 +390,7 @@ VALID_STATE_CODES = {
 }
 
 DEBUG_OCR = False  # set True to print "[OCR RAW] ..." lines
+DEBUG_EVENTS = False  # True: print why each vehicle was / was not logged
 
 DEBUG_SAVE_CROPS = True
 DEBUG_CROPS_DIR = os.path.join(OUTPUT_DIR, "debug_crops")
@@ -293,16 +404,19 @@ DEBUG_CROPS_DIR = os.path.join(OUTPUT_DIR, "debug_crops")
 #   outputs/evidence/<date>/<time>_<plate>_vehicle.jpg   vehicle snapshot, plate boxed
 # and one row in the day's register (opens in Excel):
 #   outputs/register/<date>.csv
-#   date,time,plate,bus,vehicle,confidence,in_fleet,plate_image,vehicle_image
 # "time" is when the vehicle was FIRST seen; "bus" is the comment after the
 # plate in config/known_plates.txt (e.g. "TN48W9259  # bus 27").
+# "plate_type" comes from the plate colours (PRIVATE white, COMMERCIAL yellow,
+# EV green, RENTAL black, TEMPORARY red, DIPLOMATIC blue, BHARAT BH series).
+# "video_time" is the position in the video (test runs only).
 SAVE_EVIDENCE = True
 EVIDENCE_DIR = os.path.join(OUTPUT_DIR, "evidence")
 REGISTER_DIR = os.path.join(OUTPUT_DIR, "register")
+HARD_CASES_DIR = os.path.join(OUTPUT_DIR, "dataset")
 SNAPSHOT_MAX_WIDTH = 640         # vehicle snapshots are scaled down to this width
 REGISTER_COLUMNS = (
-    "date", "time", "plate", "bus", "vehicle", "confidence", "in_fleet",
-    "plate_image", "vehicle_image",
+    "date", "time", "plate", "plate_type", "vehicle", "confidence", "bus",
+    "in_fleet", "plate_image", "vehicle_image", "video_time",
 )
 
 
@@ -370,6 +484,7 @@ vehicle_tracks = []   # persistent blue boxes with class votes
 
 confirmed_vehicle_events = {}
 recent_vehicle_event_time = {}
+vehicles_logged_total = [0]       # every logged entry, repeats included
 last_vehicle_event = None
 
 # One cluster per physical vehicle (pooled OCR readings across track IDs).
@@ -401,9 +516,15 @@ roi_next_id = 100000
 # away or changes size a lot gets a fresh id with a clean history.
 TRACK_JUMP_FACTOR = 2.5          # max centre jump, in plate widths (per ~5 frames)
 TRACK_SIZE_CHANGE = 2.0          # max width ratio between two sightings
+# A tracker id not seen for this long is a NEW plate when it comes back. At
+# real-time speed the loose tracker keeps a lost id for ~6 s of video, longer
+# than the gap between two buses in the same lane: on cb3.mp4 bus TN48BK2198
+# took over the id of TN48BK2128 and was never logged. One vehicle split by
+# this is joined again by the per-vehicle clusters.
+TRACK_MAX_GAP_SECONDS = 1.0
 DEBUG_TRACK_DECISIONS = True     # print why a plate box is not being read
 
-track_last_box = {}              # tracker id -> (box, detector frame)
+track_last_box = {}              # tracker id -> (box, detector frame, time)
 track_alias = {}                 # tracker id -> id used by the pipeline
 next_alias_id = 500000
 
@@ -413,9 +534,10 @@ def stable_track_id(raw_id, box):
 
     cur = track_alias.get(raw_id, raw_id)
     last = track_last_box.get(raw_id)
+    now = time.time()
 
     if last is not None:
-        (lx1, ly1, lx2, ly2), last_frame = last
+        (lx1, ly1, lx2, ly2), last_frame, last_time = last
         lw = max(lx2 - lx1, 1.0)
         w = max(box[2] - box[0], 1.0)
         dx = (box[0] + box[2]) / 2.0 - (lx1 + lx2) / 2.0
@@ -424,18 +546,22 @@ def stable_track_id(raw_id, box):
         limit = TRACK_JUMP_FACTOR * max(lw, w) * min(4.0, max(1.0, gap / 5.0))
         ratio = w / lw
 
-        if (
-            (dx * dx + dy * dy) ** 0.5 > limit
-            or ratio > TRACK_SIZE_CHANGE
-            or ratio < 1.0 / TRACK_SIZE_CHANGE
-        ):
+        reason = ""
+        if (dx * dx + dy * dy) ** 0.5 > limit:
+            reason = "jumped"
+        elif ratio > TRACK_SIZE_CHANGE or ratio < 1.0 / TRACK_SIZE_CHANGE:
+            reason = "changed size"
+        elif now - last_time > TRACK_MAX_GAP_SECONDS:
+            reason = f"was gone {now - last_time:.1f}s"
+
+        if reason:
             cur = next_alias_id
             next_alias_id += 1
             track_alias[raw_id] = cur
             if DEBUG_TRACK_DECISIONS:
-                print(f"[TRACK] tracker id {raw_id} jumped -> new plate id {cur}")
+                print(f"[TRACK] tracker id {raw_id} {reason} -> new plate id {cur}")
 
-    track_last_box[raw_id] = (tuple(float(v) for v in box), frame_count)
+    track_last_box[raw_id] = (tuple(float(v) for v in box), frame_count, now)
     return cur
 
 
@@ -588,6 +714,84 @@ def is_yellow_body(frame, box):
     h, sat, val = hsv[..., 0], hsv[..., 1], hsv[..., 2]
     yellow = (h >= 18) & (h <= 38) & (sat >= 90) & (val >= 90)
     return float(yellow.mean()) >= YELLOW_BODY_MIN_FRACTION
+
+
+def is_colourless(image):
+    """True for an IR / black-and-white camera picture (night mode): no
+    colour anywhere, so plate colours can't be told."""
+    if image is None or image.size == 0 or image.ndim != 3:
+        return True
+    small = cv2.resize(image, (64, 64), interpolation=cv2.INTER_AREA)
+    return float(cv2.cvtColor(small, cv2.COLOR_BGR2HSV)[..., 1].mean()) < 12
+
+
+def plate_colours(crop):
+    """(background, text) colour names of a plate crop: white, black, gray,
+    yellow, green, blue, red - or ("", "") for a crop too small to tell."""
+    if crop is None or crop.size == 0 or crop.ndim != 3:
+        return "", ""
+
+    h, w = crop.shape[:2]
+    if h < 8 or w < 20:
+        return "", ""
+
+    # Ignore the outer border (frame, bumper) and work on a fixed size.
+    crop = crop[int(0.1 * h): max(int(0.1 * h) + 1, int(0.9 * h)),
+                int(0.05 * w): max(int(0.05 * w) + 1, int(0.95 * w))]
+    crop = cv2.resize(crop, (96, 32), interpolation=cv2.INTER_AREA)
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+
+    text = text_mask(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY))
+
+    def name(pixels):
+        if len(pixels) == 0:
+            return ""
+        hue, sat, val = (float(np.median(pixels[:, i])) for i in range(3))
+        if sat < 70:
+            if val >= 140:
+                return "white"
+            return "black" if val < 80 else "gray"
+        if val < 50:
+            return "black"
+        if hue < 10 or hue >= 165:
+            return "red"
+        if hue < 36:
+            return "yellow"
+        # Green EV plates look teal on the gate camera (hue 90-92 on
+        # gtm.mp4); diplomatic blue is ~110-120.
+        if hue < 100:
+            return "green"
+        if hue < 135:
+            return "blue"
+        return "red"
+
+    return name(hsv[~text]), name(hsv[text])
+
+
+def plate_type(plate, crop, snapshot=None):
+    """Register category of a plate, from its format and colours. "" when
+    the camera is in black-and-white (IR night) mode."""
+    if plate and BH_SERIES_REGEX.fullmatch(plate):
+        return "BHARAT"
+
+    if is_colourless(snapshot if snapshot is not None else crop):
+        return ""
+
+    bg, fg = plate_colours(crop)
+
+    if bg == "green":
+        return "EV-COMMERCIAL" if fg == "yellow" else "EV"
+    if bg == "yellow":
+        return "COMMERCIAL"
+    if bg == "black" and fg == "yellow":
+        return "RENTAL"
+    if bg == "red":
+        return "TEMPORARY"
+    if bg == "blue":
+        return "DIPLOMATIC"
+    if bg in ("white", "gray"):
+        return "PRIVATE"
+    return ""
 
 
 def decide_vehicle_type(votes):
@@ -763,8 +967,126 @@ AWIROS_PORT = 48731
 AWIROS_START_TIMEOUT = 30.0
 
 
-class AwirosOCR:
-    """Client for the separate Paddle/Awiros worker process."""
+class PlateReader:
+    """Turns one plate crop into (plate, confidence). The backends below only
+    implement read_raw(images) -> [(raw OCR text, confidence 0-100)].
+
+    Variants read for every crop: the enhanced crop and the raw crop, and
+    for a square (two-row) plate also its top + bottom rows, joined. The
+    best VALID plate wins, so a single-row plate that is wrongly cut in two
+    still reads correctly from the whole crop."""
+
+    batched = False        # True: read every variant in one call (GPU batch)
+    last_junk = False
+
+    def read_raw(self, images):
+        raise NotImplementedError
+
+    def recognize(self, plate):
+        """Returns (normalized plate, confidence 0-100) or ("", 0.0)."""
+        if plate is None or plate.size == 0:
+            return "", 0.0
+
+        h, w = plate.shape[:2]
+
+        if w < MIN_PLATE_PIXEL_WIDTH:
+            return "", 0.0
+
+        if sharpness(plate) < BLUR_VARIANCE_THRESHOLD:
+            return "", 0.0
+
+        self.last_junk = False
+        best = ("", 0.0)
+
+        # Phase 1: the whole plate (enhanced, then raw).
+        best = self._best_of(
+            [[enhance_plate_for_ocr(plate)], [plate]], best, early_conf=70
+        )
+
+        # Phase 2 (fallback): only when the whole plate gave NO valid plate
+        # and the crop is tall enough for two legible rows. (Splitting on
+        # low-confidence reads added wrong votes on real bus footage.)
+        if best[0] or not READ_TWO_ROW_PLATES or h < TWO_ROW_MIN_HEIGHT:
+            return best
+
+        rows = split_rows(plate)
+        if rows:
+            line = join_rows(rows)    # "TN 48 / AJ 2072" -> one line
+            best = self._best_of(
+                [[enhance_plate_for_ocr(line)], [line]], best, early_conf=70
+            )
+        return best
+
+    def _best_of(self, groups, best, early_conf):
+        """Read each group of images (one group = one plate, row by row) and
+        keep the most confident valid plate."""
+        if self.batched:
+            flat = self.read_raw([im for g in groups for im in g])
+            results, i = [], 0
+            for g in groups:
+                results.append(flat[i:i + len(g)])
+                i += len(g)
+        else:
+            results = None
+
+        for gi, g in enumerate(groups):
+            parts = results[gi] if results is not None else self.read_raw(g)
+            text = "".join(t for t, _c in parts)
+            lengths = [max(len(clean_text(t)), 1) for t, _c in parts]
+            conf = sum(c * n for (_t, c), n in zip(parts, lengths)) / sum(lengths)
+
+            if DEBUG_OCR:
+                print(f"[OCR RAW] '{text}' conf={conf:.1f} ({len(g)} row(s))")
+
+            if is_junk_text(text):
+                if any(word in clean_text(text) for word in BANNER_OCR_WORDS):
+                    self.last_junk = True
+                continue
+
+            plate_text = normalize_plate(text)
+
+            if plate_text and conf > best[1]:
+                best = (plate_text, conf)
+
+            # Good enough: the later variants are not used. Same decision
+            # for batched (ONNX) and one-at-a-time (Paddle) backends, so both
+            # give identical results.
+            if best[1] >= early_conf:
+                break
+
+        return best
+
+    def close(self):
+        pass
+
+
+class OnnxOCR(PlateReader):
+    """Awiros OCR exported to ONNX, run in this process (src/ocr_engine.py).
+    TensorRT/CUDA on the Jetson, CUDA or CPU on a PC."""
+
+    batched = True
+
+    def __init__(self, model_path=None, device=None):
+        from ocr_engine import OnnxPlateOCR
+
+        self.engine = OnnxPlateOCR(
+            model_path or OCR_ONNX_MODEL, device=device or OCR_DEVICE
+        )
+        print(f"[OCR] ONNX plate OCR on {self.engine.provider}")
+        self.engine.warmup()
+
+    def read_raw(self, images):
+        try:
+            return self.engine.read_rows(images)
+        except Exception as e:
+            if DEBUG_OCR:
+                print("[OCR ERROR]", repr(e))
+            return [("", 0.0)] * len(images)
+
+
+class AwirosOCR(PlateReader):
+    """Client for the separate Paddle/Awiros worker process (legacy backend,
+    OCR_BACKEND = "paddle")."""
 
     def __init__(self, worker_path=AWIROS_WORKER, host=AWIROS_HOST, port=AWIROS_PORT):
         self.worker_path = worker_path
@@ -841,8 +1163,11 @@ class AwirosOCR:
             f"Last error: {last_error}"
         )
 
+    def read_raw(self, images):
+        return [self._query(im) for im in images]
+
     def _query(self, image):
-        """Send one BGR image to the worker. Returns (normalized_text, conf)."""
+        """Send one BGR image to the worker. Returns (raw_text, conf)."""
         ok, encoded = cv2.imencode(
             ".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 95]
         )
@@ -872,56 +1197,17 @@ class AwirosOCR:
                         print("[Awiros worker error]", data["error"])
                     return "", 0.0
 
-                raw = str(data.get("text", "")).strip().upper()
-                conf = float(data.get("confidence", 0.0))
-
-                if DEBUG_OCR:
-                    print(f"[OCR RAW] '{raw}' conf={conf:.1f}")
-
-                # Parent process owns plate normalization and voting.
-                if is_junk_text(raw):
-                    r = clean_text(raw)
-                    if any(w in r for w in BANNER_OCR_WORDS):
-                        self.last_junk = True
-                    return "", 0.0
-                return normalize_plate(raw), conf
+                # Normalization, junk filtering and voting happen in
+                # PlateReader.recognize / update_track.
+                return (
+                    str(data.get("text", "")).strip().upper(),
+                    float(data.get("confidence", 0.0)),
+                )
 
             except Exception as e:
                 if DEBUG_OCR:
                     print("[Awiros client ERROR]", repr(e))
                 return "", 0.0
-
-    def recognize(self, plate):
-        """
-        Try the enhanced crop first, then the raw crop if that fails.
-
-        Returns:
-            (text, confidence_0_to_100)
-        """
-        if plate is None or plate.size == 0:
-            return "", 0.0
-
-        h, w = plate.shape[:2]
-
-        if w < MIN_PLATE_PIXEL_WIDTH:
-            return "", 0.0
-
-        if sharpness(plate) < BLUR_VARIANCE_THRESHOLD:
-            return "", 0.0
-
-        best = ("", 0.0)
-        self.last_junk = False
-
-        for variant in (enhance_plate_for_ocr(plate), plate):
-            text, conf = self._query(variant)
-
-            if text and conf > best[1]:
-                best = (text, conf)
-
-            if text and conf >= 70:  # good enough, skip second pass
-                break
-
-        return best
 
     def close(self):
         try:
@@ -947,7 +1233,20 @@ class AwirosOCR:
             self.process = None
 
 
-awiros_ocr = None
+awiros_ocr = None   # the active PlateReader (ONNX or Paddle backend)
+
+
+def start_plate_reader():
+    """Start the configured OCR backend (see OCR_BACKEND)."""
+    backend = OCR_BACKEND
+    if backend == "auto":
+        backend = "onnx" if os.path.isfile(OCR_ONNX_MODEL) else "paddle"
+
+    if backend == "onnx":
+        return OnnxOCR()
+    if backend == "paddle":
+        return AwirosOCR(worker_path=AWIROS_WORKER, host=AWIROS_HOST, port=AWIROS_PORT)
+    raise ValueError(f"Unknown OCR_BACKEND: {OCR_BACKEND!r}")
 
 
 def perform_ocr(plate):
@@ -1374,7 +1673,10 @@ def update_vehicle_tracks(new_dets):
 
 
 def plate_is_dark_banner(crop):
-    """True for light-text-on-dark-background regions (banners, boards)."""
+    """True for light-text-on-dark-background regions (banners, boards).
+    Real plates with a dark background are NOT banners: green EV, red
+    temporary plates (coloured background) and black rental plates (yellow
+    text)."""
     if crop is None or crop.size == 0:
         return False
 
@@ -1389,7 +1691,16 @@ def plate_is_dark_banner(crop):
     if dark.mean() < 0.55:       # background is light: a normal plate
         return False
 
-    return float(gray[dark].mean()) < DARK_BANNER_MAX_MEAN
+    if float(gray[dark].mean()) >= DARK_BANNER_MAX_MEAN:
+        return False
+
+    # Blue is NOT exempt: dark-navy banners (white "COLLEGE BUS" text) look
+    # blue, and diplomatic plates are rare at a gate.
+    bg, fg = plate_colours(crop)
+    if bg in ("green", "red") or (bg == "black" and fg == "yellow"):
+        return False
+
+    return True
 
 
 def find_vehicle_for_plate(plate_box):
@@ -1508,6 +1819,13 @@ def _assign_roi_id(box):
         bcy = (b[1] + b[3]) / 2.0
         d = ((cx - bcx) ** 2 + (cy - bcy) ** 2) ** 0.5
 
+        # A box of a very different size is another plate that arrived at
+        # the same spot (e.g. a car driving into the place where a far-away
+        # plate was), not the same one - same rule as stable_track_id.
+        ratio = w / float(max(b[2] - b[0], 1))
+        if ratio > TRACK_SIZE_CHANGE or ratio < 1.0 / TRACK_SIZE_CHANGE:
+            continue
+
         if d < 2.0 * max(w, b[2] - b[0]) and (best_d is None or d < best_d):
             best_id, best_d = tid, d
 
@@ -1559,7 +1877,7 @@ def detect_plates_in_vehicle_roi(frame, model, device, canvas=None,
     if canvas is None:
         canvas = frame
 
-    vehicles = [v for v in vehicle_detections if v[4] != "BIKE"]
+    vehicles = [v for v in vehicle_detections if v[4] not in NO_PLATE_TYPES]
     vehicles.sort(
         key=lambda v: (v[2] - v[0]) * (v[3] - v[1]), reverse=True
     )
@@ -1574,18 +1892,28 @@ def detect_plates_in_vehicle_roi(frame, model, device, canvas=None,
                 return True
         return False
 
+    def min_width(v):
+        if v[4] in SMALL_PLATE_TYPES:
+            return ROI_SMALL_MIN_VEHICLE_WIDTH
+        return ROI_MIN_VEHICLE_WIDTH
+
     vehicles = [
         v for v in vehicles
-        if (v[2] - v[0]) >= ROI_MIN_VEHICLE_WIDTH and not has_plate(v)
+        if (v[2] - v[0]) >= min_width(v) and not has_plate(v)
     ]
 
     for vx1, vy1, vx2, vy2, vtype, vconf in vehicles[:ROI_MAX_VEHICLES]:
         vw = vx2 - vx1
         vh = vy2 - vy1
 
+        bottom = (
+            ROI_SMALL_BOTTOM_FRACTION if vtype in SMALL_PLATE_TYPES
+            else ROI_BOTTOM_FRACTION
+        )
+
         rx1 = max(0, int(vx1 - 0.10 * vw))
         rx2 = min(W, int(vx2 + 0.10 * vw))
-        ry1 = max(0, int(vy2 - ROI_BOTTOM_FRACTION * vh))
+        ry1 = max(0, int(vy2 - bottom * vh))
         ry2 = min(H, int(vy2 + 0.05 * vh))
 
         if rx2 - rx1 < 40 or ry2 - ry1 < 20:
@@ -1603,10 +1931,10 @@ def detect_plates_in_vehicle_roi(frame, model, device, canvas=None,
         res = model.predict(
             to_gray3(roi) if PLATE_DETECT_GRAYSCALE else roi,
             conf=ROI_CONF, imgsz=ROI_UPSCALE_WIDTH,
-            device=device, half=HALF, max_det=MAX_DET_PLATES, verbose=False
+            device=device, **yolo_precision(), max_det=MAX_DET_PLATES, verbose=False
         )[0]
 
-        if DEBUG_DRAW_RAW:
+        if SHOW_DEBUG:
             ov_rectangle(canvas, (rx1, ry1), (rx2, ry2), (255, 255, 0), 2)
 
         best = None
@@ -1625,7 +1953,7 @@ def detect_plates_in_vehicle_roi(frame, model, device, canvas=None,
             if bw <= 0 or bh <= 0:
                 continue
 
-            if DEBUG_DRAW_RAW:
+            if SHOW_DEBUG:
                 ov_rectangle(canvas, (gx1, gy1), (gx2, gy2), (0, 165, 255), 1)
                 ov_putText(
                     canvas, f"roi {float(b.conf[0]):.2f}",
@@ -1669,7 +1997,7 @@ def detect_plates_in_vehicle_roi(frame, model, device, canvas=None,
                 if ocr_fail_count[tid] >= MAX_OCR_FAILS and tid not in stable_text:
                     continue  # this one never reads, try the next candidate
 
-                if DEBUG_DRAW_RAW:
+                if SHOW_DEBUG:
                     ov_rectangle(canvas, (gx1, gy1), (gx2, gy2), (0, 0, 255), 1)
                     ov_putText(
                         canvas, "classical", (gx1, max(12, gy1 - 4)),
@@ -1715,6 +2043,31 @@ def merge_plate_dets(dets):
     return kept
 
 
+def is_jetson():
+    return os.path.isfile("/etc/nv_tegra_release")
+
+
+def gstreamer_pipeline(source):
+    """Hardware-decoding GStreamer pipeline for an RTSP camera on a Jetson
+    (NVDEC via nvv4l2decoder), or "" when GStreamer is not to be used."""
+    if not isinstance(source, str) or not source.lower().startswith("rtsp"):
+        return ""
+
+    use = USE_GSTREAMER
+    if use == "auto":
+        use = is_jetson()
+    if not use:
+        return ""
+
+    codec = "h265" if str(CAMERA_CODEC).lower() in ("h265", "hevc") else "h264"
+    return (
+        f'rtspsrc location="{source}" latency={int(CAMERA_LATENCY_MS)} '
+        f"protocols=tcp ! rtp{codec}depay ! {codec}parse ! nvv4l2decoder ! "
+        "nvvidconv ! video/x-raw,format=BGRx ! videoconvert ! "
+        "video/x-raw,format=BGR ! appsink drop=true max-buffers=1 sync=false"
+    )
+
+
 class LiveCamera:
     """Reads a webcam / IP stream in its own thread and always hands out the
     NEWEST frame. Reading a camera frame by frame would let OpenCV's buffer
@@ -1746,7 +2099,16 @@ class LiveCamera:
             if CAMERA_FPS:
                 cap.set(cv2.CAP_PROP_FPS, CAMERA_FPS)
         else:
-            cap = cv2.VideoCapture(self.source)
+            cap = None
+            pipeline = gstreamer_pipeline(self.source)
+            if pipeline:
+                cap = cv2.VideoCapture(pipeline, cv2.CAP_GSTREAMER)
+                if not cap.isOpened():
+                    print("[CAMERA] GStreamer pipeline failed - using the "
+                          "normal (software) decoder.")
+                    cap = None
+            if cap is None:
+                cap = cv2.VideoCapture(self.source)
 
         try:
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
@@ -1908,15 +2270,49 @@ class Profiler:
 PROF = Profiler()
 
 
+def display_size_limit():
+    """(max width, max height) of the video window: DISPLAY_MAX_SIZE, or
+    "auto" = most of this screen (in Windows' scaled pixels, which is what
+    the window is drawn in)."""
+    if DISPLAY_MAX_SIZE != "auto":
+        return tuple(DISPLAY_MAX_SIZE)
+    try:
+        if sys.platform.startswith("win"):
+            import ctypes
+            u = ctypes.windll.user32
+            return int(u.GetSystemMetrics(0) * 0.95), int(u.GetSystemMetrics(1) * 0.85)
+    except Exception:
+        pass
+    return 1600, 900
+
+
+def fit_for_display(frame, limit):
+    """Shrink a frame (never enlarge) to fit within limit = (w, h)."""
+    if not limit:
+        return frame
+    h, w = frame.shape[:2]
+    s = min(limit[0] / float(w), limit[1] / float(h), 1.0)
+    if s >= 1.0:
+        return frame
+    return cv2.resize(frame, (int(w * s), int(h * s)), interpolation=cv2.INTER_AREA)
+
+
+def text_zoom(frame):
+    """Labels drawn on a big frame (1440p, 4K) are scaled up, so they are
+    still readable once the window shrinks the picture to fit the screen."""
+    return max(1.0, frame.shape[1] / 1600.0)
+
+
 def draw_vehicle_box(frame, box, vehicle_type, confidence):
     x1, y1, x2, y2 = map(int, box)
+    z = text_zoom(frame)
 
-    ov_rectangle(frame, (x1, y1), (x2, y2), (255, 140, 0), 2)
+    ov_rectangle(frame, (x1, y1), (x2, y2), (255, 140, 0), max(2, int(2 * z)))
 
     label = f"{vehicle_type} {confidence:.2f}"
     font = cv2.FONT_HERSHEY_SIMPLEX
-    scale = 0.60
-    thickness = 2
+    scale = 0.60 * z
+    thickness = max(2, int(2 * z))
 
     (tw, th), _ = cv2.getTextSize(label, font, scale, thickness)
     top = max(0, y1 - th - 8)
@@ -2031,6 +2427,58 @@ def save_evidence(record, plate_crop, snapshot):
     return saved[0], saved[1]
 
 
+video_fps_for_log = None   # set for video files: register gets the video position
+
+
+def format_video_time(frame_index):
+    """Video position (mm:ss) of a frame, or "" for a live camera."""
+    if not video_fps_for_log or frame_index is None or frame_index < 0:
+        return ""
+    seconds = int(frame_index / video_fps_for_log)
+    return f"{seconds // 60:02d}:{seconds % 60:02d}"
+
+
+def save_hard_case(kind, plate, plate_crop, snapshot):
+    """Keep the images of a difficult vehicle for labelling and retraining:
+    outputs/dataset/<kind>/<date>/<time>_<plate>_{plate,vehicle}.jpg"""
+    if not SAVE_HARD_CASES or not HARD_CASES_DIR:
+        return
+
+    folder = os.path.join(HARD_CASES_DIR, kind, time.strftime("%Y-%m-%d"))
+    stem = f"{time.strftime('%H%M%S')}_{re.sub(r'[^A-Z0-9]', '', plate or '') or 'UNKNOWN'}"
+
+    for suffix, image in (("plate", plate_crop), ("vehicle", snapshot)):
+        if image is None or image.size == 0:
+            continue
+        try:
+            os.makedirs(folder, exist_ok=True)
+            cv2.imwrite(os.path.join(folder, f"{stem}_{suffix}.jpg"), image)
+        except (OSError, cv2.error) as e:
+            print(f"[DATASET] Could not save hard case: {e}")
+            return
+
+
+def register_path(day):
+    """outputs/register/<date>.csv - or <date>_2.csv, ... when that day's
+    file was started with an older column layout (never mix layouts)."""
+    import csv
+
+    n = 1
+    while True:
+        name = f"{day}.csv" if n == 1 else f"{day}_{n}.csv"
+        path = os.path.join(REGISTER_DIR, name)
+        if not os.path.isfile(path):
+            return path
+        try:
+            with open(path, "r", encoding="utf-8", newline="") as f:
+                header = next(csv.reader(f), [])
+        except OSError:
+            header = []
+        if tuple(header) == REGISTER_COLUMNS:
+            return path
+        n += 1
+
+
 def write_register(record, plate_image, vehicle_image):
     """Append one row to outputs/register/<date>.csv (header on a new file)."""
     if not REGISTER_DIR:
@@ -2039,7 +2487,6 @@ def write_register(record, plate_image, vehicle_image):
     import csv
 
     day, clock = record["first_seen"].split(" ")
-    path = os.path.join(REGISTER_DIR, f"{day}.csv")
     in_fleet = ""
     if known_plates:
         in_fleet = "yes" if record["plate"] in known_plates else "no"
@@ -2048,16 +2495,19 @@ def write_register(record, plate_image, vehicle_image):
         "date": day,
         "time": clock,
         "plate": record["plate"],
-        "bus": known_plate_labels.get(record["plate"], ""),
+        "plate_type": record.get("plate_type", ""),
         "vehicle": record["vehicle_type"],
         "confidence": f"{record['ocr_confidence']:.0f}",
+        "bus": known_plate_labels.get(record["plate"], ""),
         "in_fleet": in_fleet,
         "plate_image": plate_image,
         "vehicle_image": vehicle_image,
+        "video_time": record.get("video_time", ""),
     }
 
     try:
         os.makedirs(REGISTER_DIR, exist_ok=True)
+        path = register_path(day)
         new_file = not os.path.isfile(path)
         with open(path, "a", encoding="utf-8", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=REGISTER_COLUMNS)
@@ -2065,7 +2515,7 @@ def write_register(record, plate_image, vehicle_image):
                 writer.writeheader()
             writer.writerow(row)
     except OSError as e:
-        print(f"[REGISTER] Could not write {path}: {e}")
+        print(f"[REGISTER] Could not write to {REGISTER_DIR}: {e}")
 
 
 def load_known_plates():
@@ -2184,6 +2634,7 @@ def _new_cluster(now):
         "tracks": set(),
         "vehicle_votes": defaultdict(float),
         "first_seen": now,
+        "first_frame": latest_frame[0],      # video position (test runs)
         "last_seen": now,
         "ready": False,
         "ready_since": 0.0,
@@ -2203,6 +2654,14 @@ def _cluster_add_locked(track_id, text, conf, width):
     )
 
     cluster = track_to_cluster.get(track_id)
+
+    # This id belongs to a vehicle that is already logged and gone: whatever
+    # it reads now is another vehicle (re-used id), never more reads of it.
+    if (
+        cluster is not None and cluster["logged"]
+        and now - cluster["last_seen"] > CLUSTER_LOGGED_REJOIN
+    ):
+        cluster = None
 
     if cluster is None:
         my_frames = track_frames.get(track_id, set())
@@ -2283,6 +2742,17 @@ def register_clean_vehicle_event(
             c["ready_since"] = time.time()
 
 
+def _event_debug(cluster, plate, decision):
+    """DEBUG_EVENTS: say why a vehicle was (not) logged."""
+    if not DEBUG_EVENTS:
+        return
+    tracks = sorted(cluster["tracks"])
+    print(
+        f"[EVENT] {plate or '?':11s} {decision} | reads {len(cluster['readings'])}, "
+        f"tracks {len(tracks)}, video {format_video_time(cluster.get('first_frame')) or '-'}"
+    )
+
+
 def flush_pending_events(force=False):
     """Log each confirmed vehicle ONCE, when its plate has stopped being read
     (or after EVENT_FINALIZE_DELAY), using the pooled-vote plate."""
@@ -2290,9 +2760,28 @@ def flush_pending_events(force=False):
 
     now = time.time()
     done = []
+    unreadable = []   # (best guess, evidence) of vehicles that never read cleanly
 
     with result_lock:
-        for c in plate_clusters:
+        # Strongest vehicles first, so a weak look-alike flushed in the same
+        # call (e.g. the forced flush at shutdown) is absorbed, not logged.
+        for c in sorted(plate_clusters, key=lambda c: -len(c["readings"])):
+            # Normally one track must confirm the plate on its own. At
+            # real-time speed a vehicle's reads can be spread over several
+            # track ids (cb3.mp4: TN48BK2199, 11 reads over 4 ids) and none
+            # reaches that, so enough POOLED reads over 2+ ids also count.
+            if (
+                not c["ready"] and not c["logged"]
+                and len(c["readings"]) >= POOLED_READY_READINGS
+                and len(c["tracks"]) >= 2
+            ):
+                c["ready"] = True
+                c["ready_since"] = now
+                for tid in c["tracks"]:
+                    vt = get_track_vehicle(tid)
+                    if vt != "UNKNOWN":
+                        c["vehicle_votes"][vt] += 1.0
+
             if c["logged"] or not c["ready"]:
                 continue
 
@@ -2321,26 +2810,71 @@ def flush_pending_events(force=False):
             ):
                 if force or idle > CLUSTER_MATCH_WINDOW:
                     c["logged"] = True   # never became a trustworthy plate
+                    unreadable.append((plate, best_evidence_for(c)))
+                    _event_debug(c, plate, f"NOT LOGGED: support {support}, "
+                                 f"confidence {cluster_confidence(c, plate):.0f}")
                 continue
+
+            # A WEAK vehicle (few supporting reads - usually the first,
+            # far-away reads of a vehicle whose tracker id then changed)
+            # waits longer, and gives way to a stronger look-alike that is
+            # still being read: on cb3.mp4, 8 far reads "TN43BK2199" were
+            # logged and the real TN48BK2199 (42 reads) was then dropped.
+            weak = support < WEAK_SUPPORT
+            if weak and not force:
+                if idle < CLUSTER_MATCH_WINDOW:
+                    continue
+                if any(
+                    o is not c and not o["logged"] and o["weights"]
+                    and now - o["last_seen"] < CLUSTER_MATCH_WINDOW
+                    and len(o["readings"]) > len(c["readings"])
+                    and hamming(max(o["weights"], key=o["weights"].get), plate)
+                    <= WEAK_MERGE_DIFF
+                    and not clusters_concurrent(o, c)
+                    for o in plate_clusters
+                ):
+                    continue
 
             c["logged"] = True
 
-            if plate in confirmed_vehicle_events:
+            # Same plate logged a moment ago (a 24/7 gate logs the vehicle
+            # again when it comes back after REPEAT_LOG_AFTER seconds).
+            last = recent_vehicle_event_time.get(plate)
+            if last is not None and now - last < REPEAT_LOG_AFTER:
+                _event_debug(c, plate, "NOT LOGGED: same plate logged moments ago")
                 continue
 
             # Same vehicle split into two clusters by a tracker/ID switch?
+            # Only a WEAK vehicle (few supporting reads) is merged into a
+            # look-alike (up to WEAK_MERGE_DIFF characters) logged shortly
+            # before and never seen in the same frame. Two STRONG vehicles
+            # are two vehicles: at real-time speed fleet buses one character
+            # apart pass seconds after each other (cb3.mp4: TN48BK2128 /
+            # TN48BK2198 and TN48BJ2437 / TN48BJ2467, 44-80 reads each, were
+            # merged by the old 1-character / 8 s rule). Two different plates
+            # from the fleet list are never merged.
+            # The weak reads must also have STARTED no later than shortly
+            # after the other vehicle's: far-away misreads come first
+            # (TN43B9259 2 s before TN48W9259), while the next bus of a
+            # fleet arrives after (TN48BK2199 5 s after TN48BK2198).
             duplicate = False
-            for p, t_logged, other in logged_events:
+            for p, t_logged, other in (logged_events if weak else ()):
                 if (
-                    now - t_logged < CLUSTER_MATCH_WINDOW
-                    and hamming(p, plate) <= CLUSTER_MAX_DIFF
+                    now - t_logged < 2 * CLUSTER_MATCH_WINDOW
+                    and c["first_seen"] <= other["first_seen"] + WEAK_MERGE_LEAD
+                    and hamming(p, plate) <= WEAK_MERGE_DIFF
+                    and not (p in known_plates and plate in known_plates)
                     and not clusters_concurrent(other, c)
                 ):
                     duplicate = True
                     break
 
             if duplicate:
+                _event_debug(c, plate, f"NOT LOGGED: duplicate of {p}"
+                             + (" (weak vehicle)" if weak else ""))
                 continue
+
+            _event_debug(c, plate, "LOGGED" + (" (weak vehicle)" if weak else ""))
 
             votes = c["vehicle_votes"]
             vtype = decide_vehicle_type(votes)
@@ -2355,13 +2889,28 @@ def flush_pending_events(force=False):
                 "first_seen": time.strftime(
                     "%Y-%m-%d %H:%M:%S", time.localtime(c["first_seen"])
                 ),
+                "plate_type": "",
+                "video_time": format_video_time(c.get("first_frame")),
             }
 
             confirmed_vehicle_events[plate] = record
             recent_vehicle_event_time[plate] = now
+            vehicles_logged_total[0] += 1
             logged_events.append((plate, now, c))
             last_vehicle_event = record.copy()
             done.append((record, best_evidence_for(c)))
+
+        # Vehicles that were read but never confirmed by any single track
+        # are never logged - report them (end of a run, or when forgotten).
+        if DEBUG_EVENTS:
+            for c in plate_clusters:
+                if (
+                    not c["ready"] and not c.get("reported") and c["readings"]
+                    and (force or now - c["last_seen"] > CLUSTER_PRUNE_AFTER)
+                ):
+                    c["reported"] = True
+                    _event_debug(c, cluster_consensus(c),
+                                 "NOT LOGGED: never confirmed by one track")
 
         # Housekeeping: forget old clusters.
         stale = [
@@ -2388,7 +2937,12 @@ def flush_pending_events(force=False):
         ]:
             del best_evidence[tid]
 
+    for guess, (plate_crop, snapshot) in unreadable:
+        save_hard_case("unreadable", guess or "UNKNOWN", plate_crop, snapshot)
+
     for rec, (plate_crop, snapshot) in done:
+        rec["plate_type"] = plate_type(rec["plate"], plate_crop, snapshot)
+
         print(
             "\n" + format_result_box(
                 rec["plate"],
@@ -2397,6 +2951,11 @@ def flush_pending_events(force=False):
                 time.strftime("%H:%M:%S"),
             ) + "\n"
         )
+
+        if rec["ocr_confidence"] < HARD_CASE_MAX_CONFIDENCE:
+            save_hard_case("low_confidence", rec["plate"], plate_crop, snapshot)
+        elif plate_crop is not None and split_rows(plate_crop):
+            save_hard_case("two_row", rec["plate"], plate_crop, snapshot)
 
         if RESULTS_LOG:
             try:
@@ -2434,6 +2993,10 @@ def draw_result(
         if stable and c is not None and c["ready"]:
             stable = cluster_consensus(c) or stable
 
+    # Clean view: a box with no plate reading yet is just a guess - skip it.
+    if not SHOW_DEBUG and not stable and not latest:
+        return
+
     # Green box when stable, yellow otherwise.
     if stable:
         color = (0, 255, 0)
@@ -2451,11 +3014,12 @@ def draw_result(
     else:
         label = plate_label
 
-    ov_rectangle(frame, (x1, y1), (x2, y2), color, 2)
+    z = text_zoom(frame)
+    ov_rectangle(frame, (x1, y1), (x2, y2), color, max(2, int(2 * z)))
 
     font = cv2.FONT_HERSHEY_SIMPLEX
-    scale = 0.65
-    thickness = 2
+    scale = 0.65 * z
+    thickness = max(2, int(2 * z))
 
     (tw, th), _ = cv2.getTextSize(label, font, scale, thickness)
     top = max(0, y1 - th - 12)
@@ -2484,16 +3048,26 @@ def ensure_tracker_yaml():
             CONFIG_DIR, TRACKER_YAML
         )
 
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(
-                "tracker_type: bytetrack\n"
-                "track_high_thresh: 0.25\n"
-                "track_low_thresh: 0.1\n"
-                "new_track_thresh: 0.25\n"
-                "track_buffer: 60\n"
-                "match_thresh: 0.95\n"
-                "fuse_score: True\n"
-            )
+        wanted = (
+            "tracker_type: bytetrack\n"
+            "track_high_thresh: 0.25\n"
+            "track_low_thresh: 0.1\n"
+            "new_track_thresh: 0.25\n"
+            "track_buffer: 60\n"
+            "match_thresh: 0.95\n"
+            "fuse_score: True\n"
+        )
+
+        # Only rewrite when the settings differ, always with \n line endings,
+        # so git doesn't show the file as changed after every run.
+        current = None
+        if os.path.isfile(path):
+            with open(path, "r", encoding="utf-8") as f:
+                current = f.read().replace("\r\n", "\n")
+
+        if current != wanted:
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(wanted)
 
         TRACKER_CFG = path
         print(f"[Tracker] Using loose ByteTrack config: {path}")
@@ -2564,7 +3138,7 @@ def detector_loop(model, vehicle_model, device):
                     conf=VEHICLE_CONFIDENCE,
                     imgsz=VEHICLE_IMGSZ,
                     device=device,
-                    half=HALF,
+                    **yolo_precision(),
                     max_det=MAX_DET_VEHICLES,
                     verbose=False
                 )
@@ -2625,9 +3199,17 @@ def detector_loop(model, vehicle_model, device):
                             f"[VEHICLE DEBUG] raw={len(new_vehicle_detections)} kept=0"
                         )
 
-            for (vx1, vy1, vx2, vy2, vehicle_type, vconfidence) in vehicle_detections:
+            for tr in vehicle_tracks:
+                # Clean view: skip boxes held from earlier frames (the
+                # vehicle was not seen this cycle) and unsure detections.
+                # They are still used internally for plate matching.
+                if not SHOW_DEBUG and (
+                    tr["age"] > 0 or tr["conf"] < VEHICLE_DRAW_MIN_CONF
+                ):
+                    continue
                 draw_vehicle_box(
-                    layer, (vx1, vy1, vx2, vy2), vehicle_type, vconfidence
+                    layer, tr["box"], max(tr["votes"], key=tr["votes"].get),
+                    tr["conf"],
                 )
 
             _p1 = time.perf_counter()
@@ -2644,7 +3226,7 @@ def detector_loop(model, vehicle_model, device):
                 conf=YOLO_CONFIDENCE,
                 imgsz=YOLO_IMGSZ,
                 device=device,
-                half=HALF,
+                **yolo_precision(),
                 max_det=MAX_DET_PLATES,
                 verbose=False
             )
@@ -2670,7 +3252,7 @@ def detector_loop(model, vehicle_model, device):
                     if x2 <= x1 or y2 <= y1:
                         continue
 
-                    if DEBUG_DRAW_RAW:
+                    if SHOW_DEBUG:
                         ov_rectangle(layer, (x1, y1), (x2, y2), (255, 0, 255), 1)
                         ov_putText(
                             layer, f"raw {float(boxes.conf[i]):.2f}",
@@ -2908,12 +3490,54 @@ def configure(**settings):
         USE_LOOSE_TRACKER = not ACCURACY_MODE
 
 
+def resolve_model_path(path):
+    """The TensorRT engine next to a .pt model (models/best.engine for
+    models/best.pt) when it exists, else the path itself. Engines are built on
+    the device that runs them (tools/export_jetson.py)."""
+    if not PREFER_EXPORTED_MODELS:
+        return path
+    engine = os.path.splitext(path)[0] + ".engine"
+    return engine if os.path.isfile(engine) else path
+
+
+def use_test_run_outputs(video_path):
+    """Send everything a video-file run writes to its own folder,
+    outputs/test_runs/<video>_<time>/, so tests never touch the real gate
+    register."""
+    global OUTPUT_DIR, RESULTS_LOG, EVIDENCE_DIR, REGISTER_DIR
+    global HARD_CASES_DIR, DEBUG_CROPS_DIR
+
+    stem = os.path.splitext(os.path.basename(str(video_path)))[0]
+    run_dir = os.path.join(
+        BASE_DIR, "outputs", "test_runs",
+        f"{stem}_{time.strftime('%Y%m%d-%H%M%S')}",
+    )
+
+    OUTPUT_DIR = run_dir
+    RESULTS_LOG = os.path.join(run_dir, "results.log") if RESULTS_LOG else RESULTS_LOG
+    EVIDENCE_DIR = os.path.join(run_dir, "evidence")
+    REGISTER_DIR = os.path.join(run_dir, "register")
+    HARD_CASES_DIR = os.path.join(run_dir, "dataset")
+    DEBUG_CROPS_DIR = os.path.join(run_dir, "debug_crops")
+    return run_dir
+
+
+shutdown_requested = threading.Event()   # SIGTERM (systemctl stop) / Ctrl+C
+
+
+def _request_shutdown(signum=None, _frame=None):
+    if not shutdown_requested.is_set():
+        print(f"\n[STOP] Signal {signum} received - finishing up...")
+    shutdown_requested.set()
+
+
 def main():
     # All globals declared once, at the top.
     global last_vehicle_event
     global frame_count
     global awiros_ocr
     global vehicle_detections
+    global video_fps_for_log
     global HALF
 
     try:
@@ -2922,6 +3546,19 @@ def main():
         pass
 
     stop_event.clear()
+    shutdown_requested.clear()
+
+    live = CAMERA_INDEX is not None
+
+    try:
+        signal.signal(signal.SIGTERM, _request_shutdown)
+        if HEADLESS:
+            signal.signal(signal.SIGINT, _request_shutdown)
+    except (ValueError, OSError):
+        pass   # not in the main thread (tests)
+
+    if not live and SEPARATE_TEST_OUTPUTS:
+        print(f"[TEST RUN] Video run - results go to {use_test_run_outputs(VIDEO_PATH)}")
 
     if RESULTS_LOG:
         os.makedirs(os.path.dirname(os.path.abspath(RESULTS_LOG)), exist_ok=True)
@@ -2936,19 +3573,26 @@ def main():
     print("REAL-TIME INDIAN LICENSE PLATE RECOGNITION - AWIROS")
     print("=" * 65)
 
-    print("[1] Loading YOLO...")
-    model = YOLO(YOLO_WEIGHTS)
+    plate_weights = resolve_model_path(YOLO_WEIGHTS)
+    vehicle_weights = resolve_model_path(VEHICLE_WEIGHTS)
 
-    print("[1A] Loading UVH-26 Indian vehicle classification model...")
+    print(f"[1] Loading plate detector: {plate_weights}")
+    model = YOLO(plate_weights, task="detect")
 
-    if not os.path.isfile(VEHICLE_WEIGHTS):
-        print(f"[ERROR] Vehicle model not found: {VEHICLE_WEIGHTS}")
+    print("[1A] Loading vehicle classification model...")
+
+    if not os.path.isfile(vehicle_weights):
+        print(f"[ERROR] Vehicle model not found: {vehicle_weights}")
         print(f"[ERROR] Download/copy uvh26_vehicle.pt to {os.path.join(BASE_DIR, 'models')} first.")
         return
 
-    vehicle_model = YOLO(VEHICLE_WEIGHTS)
-    print(f"[Vehicle] Weights: {VEHICLE_WEIGHTS}")
+    vehicle_model = YOLO(vehicle_weights, task="detect")
+    print(f"[Vehicle] Weights: {vehicle_weights}")
     print(f"[Vehicle] Classes: {vehicle_model.names}")
+
+    unmapped = [n for n in vehicle_model.names.values() if str(n) not in VEHICLE_CLASS_MAP]
+    if unmapped:
+        print(f"[Vehicle] WARNING: not in VEHICLE_CLASS_MAP (logged as OTHER): {unmapped}")
 
     if torch.cuda.is_available():
         device = 0
@@ -2957,40 +3601,38 @@ def main():
         device = "cpu"
         print("[GPU] CUDA unavailable - using CPU")
 
-    HALF = bool(USE_HALF_PRECISION and device != "cpu")
+    # A TensorRT engine has its precision built in; FP16 is only switched on
+    # for PyTorch weights.
+    HALF = bool(
+        USE_HALF_PRECISION and device != "cpu"
+        and plate_weights.endswith(".pt") and vehicle_weights.endswith(".pt")
+    )
 
     print("[GPU] Warming up models...")
     try:
         _dummy = np.zeros((720, 1280, 3), np.uint8)
-        model.predict(_dummy, imgsz=YOLO_IMGSZ, device=device, half=HALF, verbose=False)
-        vehicle_model.predict(_dummy, imgsz=VEHICLE_IMGSZ, device=device, half=HALF, verbose=False)
+        model.predict(_dummy, imgsz=YOLO_IMGSZ, device=device, **yolo_precision(), verbose=False)
+        vehicle_model.predict(_dummy, imgsz=VEHICLE_IMGSZ, device=device, **yolo_precision(), verbose=False)
     except Exception as e:
         print(f"[GPU] Warm-up failed ({e}); continuing without FP16.")
         HALF = False
 
     print(f"[GPU] Half precision (FP16): {'ON' if HALF else 'off'}")
 
-    print("[2] Starting Awiros ANPR-OCR worker...")
+    print("[2] Starting plate OCR...")
     try:
-        awiros_ocr = AwirosOCR(
-            worker_path=AWIROS_WORKER,
-            host=AWIROS_HOST,
-            port=AWIROS_PORT,
-        )
+        awiros_ocr = start_plate_reader()
     except Exception as e:
         print()
-        print("[ERROR] Awiros OCR worker could not be started.")
+        print("[ERROR] Plate OCR could not be started.")
         print(f"[ERROR] {e}")
         print()
         print("Check:")
-        print(f"  - {AWIROS_WORKER} exists")
-        print("  - models\\model.safetensors exists")
-        print("  - config\\en_dict.txt exists")
-        print("  - third_party\\PaddleOCR folder exists (cloned automatically)")
-        print(f"  - ocr_image.py is present in {SRC_DIR}")
+        print(f"  - {OCR_ONNX_MODEL} exists (make it with tools/export_ocr_onnx.py)")
+        print("  - onnxruntime-gpu (PC) / the Jetson onnxruntime-gpu wheel is installed")
+        print("  - config/en_dict.txt exists")
+        print("Or set OCR_BACKEND = \"paddle\" to use the old Paddle worker.")
         return
-
-    live = CAMERA_INDEX is not None
 
     if live:
         print("[3] Opening live camera...")
@@ -3034,6 +3676,8 @@ def main():
     if not video_fps or video_fps <= 0:
         video_fps = 30.0
 
+    video_fps_for_log = None if live else video_fps
+
     print(f"[VIDEO] Resolution: {video_width}x{video_height}")
     print(f"[VIDEO] FPS: {video_fps:.2f}")
     if not live:
@@ -3075,6 +3719,8 @@ def main():
     pause_started = 0.0
     base_frame = None
     prefetched = None   # next frame, decoded while the detector works
+    last_status = time.perf_counter()
+    display_limit = None if HEADLESS else display_size_limit()
 
     try:
 
@@ -3132,10 +3778,36 @@ def main():
                             timeout=15.0
                         )
 
+            if shutdown_requested.is_set():
+                break
+
             if base_frame is None:
                 continue
 
-            # Display copy: original pixels + the latest detection overlay.
+            if HEADLESS:
+                # No window: just log vehicles, print a status line now
+                # and then, and keep a video file at its real speed.
+                flush_pending_events()
+
+                now_t = time.perf_counter()
+                if now_t - last_status >= HEADLESS_STATUS_SECONDS:
+                    last_status = now_t
+                    with result_lock:
+                        n_logged = vehicles_logged_total[0]
+                    print(
+                        f"[STATUS] detect {det_fps:.1f} fps | frames {read_idx} | "
+                        f"vehicles logged {n_logged}"
+                    )
+
+                if not (ACCURACY_MODE or live):
+                    ahead = (read_idx / play_fps) - (time.perf_counter() - play_t0)
+                    if ahead > 0:
+                        time.sleep(min(0.1, ahead))
+                continue
+
+            # Display copy: original pixels + the latest detection overlay,
+            # shrunk to fit the screen; the status bars are drawn after
+            # shrinking so they stay readable.
             frame = base_frame.copy()
 
             with overlay_lock:
@@ -3143,6 +3815,8 @@ def main():
 
             if layer is not None and layer[0] == frame.shape:
                 layer[1].apply(frame)
+
+            frame = fit_for_display(frame, display_limit)
 
             # ------------------------------------------------
             # FPS (display speed / detection speed)
@@ -3273,7 +3947,11 @@ def main():
             awiros_ocr = None
 
         cap.release()
-        cv2.destroyAllWindows()
+        if not HEADLESS:
+            try:
+                cv2.destroyAllWindows()
+            except cv2.error:
+                pass
 
         print()
         print("Video LPR stopped.")

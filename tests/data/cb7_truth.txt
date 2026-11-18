@@ -1,0 +1,7 @@
+# Ground truth for videos/cb7.mp4 (college-bus camera, 38 s): 4 buses + 1 car.
+# From the earlier accuracy work (docs/ACCURACY_FIXES.md); no times recorded.
+TN48W9259
+TN48BK2144
+TN48BJ1175
+TN48BK2113
+TN45AX5428

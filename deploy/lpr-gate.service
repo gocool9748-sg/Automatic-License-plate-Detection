@@ -1,0 +1,31 @@
+# systemd service: runs the gate LPR on boot and restarts it if it stops.
+#
+# Install (on the Jetson, adjust User / paths / camera first):
+#   sudo cp deploy/lpr-gate.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now lpr-gate
+#
+# Watch it:   journalctl -u lpr-gate -f
+# Stop it:    sudo systemctl stop lpr-gate   (the last vehicle is still logged)
+
+[Unit]
+Description=LPR main gate - vehicle + number plate register
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=gate
+WorkingDirectory=/home/gate/LPR
+Environment=LPR_CAMERA=rtsp://USER:PASSWORD@192.168.1.20:554/stream1
+Environment=LPR_CODEC=h264
+Environment=LPR_HEADLESS=1
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /home/gate/LPR/gate.py
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

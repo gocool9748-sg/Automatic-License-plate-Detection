@@ -34,6 +34,7 @@ SETTINGS = dict(
     MAX_DET_PLATES=20,
     MAX_DET_VEHICLES=40,
     PROFILE=True,                # print where the time goes every few seconds
+    SHOW_DEBUG=False,            # True = draw every raw detection / search area (debugging)
 )
 
 

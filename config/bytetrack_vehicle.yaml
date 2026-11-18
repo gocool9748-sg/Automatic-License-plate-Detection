@@ -1,0 +1,11 @@
+# ByteTrack settings for VEHICLE tracking (anpr.py).
+# Vehicles are big boxes that move little between frames, so the stock
+# ByteTrack values work; track_buffer keeps a briefly hidden vehicle's id
+# (counted in processed frames, scaled to 30 fps by Ultralytics).
+tracker_type: bytetrack
+track_high_thresh: 0.35
+track_low_thresh: 0.1
+new_track_thresh: 0.4
+track_buffer: 45
+match_thresh: 0.8
+fuse_score: True

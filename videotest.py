@@ -15,15 +15,16 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src
 import lpr  # noqa: E402
 
 SETTINGS = dict(
-    VIDEO_PATH=os.path.join(lpr.BASE_DIR, "videos", "srm6.mp4"),
+    VIDEO_PATH=os.path.join(lpr.BASE_DIR, "videos", "gtm.mp4"),
     ACCURACY_MODE=False,
-    PLAYBACK_SPEED=0.4,          # 0.4 = slow motion, more frames read per bus
+    PLAYBACK_SPEED=1.0,          # 0.4 = slow motion, more frames read per bus
     VEHICLE_INFER_EVERY_N_FRAMES=2,
     ROI_MAX_VEHICLES=4,
     USE_HALF_PRECISION=False,
     MAX_DET_PLATES=300,          # YOLO default (no cap)
     MAX_DET_VEHICLES=300,
     PROFILE=False,
+    SHOW_DEBUG=False,            # True = draw every raw detection / search area (debugging)
 )
 
 

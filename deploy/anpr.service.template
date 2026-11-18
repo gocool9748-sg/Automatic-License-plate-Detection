@@ -1,0 +1,26 @@
+# systemd unit for anpr.py (all cameras). Installed by deploy/install_linux.sh,
+# which fills in @REPO@, @PYTHON@ and @USER@.
+#
+#   journalctl -u anpr -f          watch it
+#   sudo systemctl restart anpr    after changing config/anpr.yaml
+#   sudo systemctl stop anpr       open vehicles are finalised before it exits
+
+[Unit]
+Description=ANPR main gate (all cameras)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+WorkingDirectory=@REPO@
+ExecStart=@PYTHON@ @REPO@/anpr.py --config @REPO@/config/anpr.yaml --headless
+Environment=PYTHONUNBUFFERED=1
+# Restart after a crash; the supervisor inside restarts single cameras itself.
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=45
+
+[Install]
+WantedBy=multi-user.target

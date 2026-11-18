@@ -51,3 +51,9 @@ old_scripts/
 *.safetensors
 # Per-vehicle results (older layout wrote them to the project root)
 results.log
+
+# The plate OCR model IS shared (Git LFS, see .gitattributes)
+!models/plate_ocr.onnx
+# TensorRT engines are built on the device that runs them (tools/export_jetson.py)
+*.engine
+models/trt_cache/

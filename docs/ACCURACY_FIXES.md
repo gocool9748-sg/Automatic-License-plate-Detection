@@ -1,5 +1,50 @@
 # LPR accuracy fixes (Nov 2026)
 
+## Main-gate upgrade (12 Nov 2026)
+
+These changes prepare the pipeline for the main gate: every vehicle type,
+every plate type, and the Jetson Orin Nano. All results below are offline
+runs of the real pipeline (`ACCURACY_MODE`, ONNX OCR on the PC GPU).
+
+| Change | Why |
+|---|---|
+| OCR on ONNX Runtime (`models/plate_ocr.onnx`, `src/ocr_engine.py`) | Paddle can't be used on the Jetson, and needed a separate process. Readings are identical (51/51 crops, same confidence). |
+| Batched OCR keeps the old variant choice (enhanced crop first, raw crop if below 70 %) | Picking the more confident of the two changed which readings were voted on. |
+| Vehicle types: SUV, VAN, LCV, MINIBUS, BICYCLE kept apart | The register said CAR for SUVs and vans, and TRUCK for a Tata Ace. |
+| Bikes and autos get the plate search inside the vehicle; bicycles don't | Bikes were skipped entirely. |
+| Plate type from colours; green / red / black-with-yellow plates are not "banners" | `REJECT_DARK_BACKGROUND_PLATES` threw away EV and rental plates. Dark-navy banners with white text are still rejected. |
+| Two-row plates: rows side by side, only when the whole plate gives no valid read | Reading every low-confidence plate as two rows added wrong votes on `cb7.mp4` (lost bus 91, added a false `TN43B9259`). |
+| Plate-search IDs are not reused by a box twice the size | `gate_sample.mp4`: a car drove into the spot of a far-away 26 px plate, inherited its ID and was logged twice (`TN61L8687` + `TN01L8687`). |
+| Weak vehicles (< 10 supporting reads) wait, and give way to a strong look-alike up to 2 characters away | `cb3.mp4`: 8 far reads `TN43BK2199` were logged and the real `TN48BK2199` (42 reads) was dropped as their duplicate. `cb7.mp4`: far reads `TN43B9259` logged as an extra vehicle. |
+| A plate is logged again after `REPEAT_LOG_AFTER` (5 min) | A vehicle was logged only once per program run: a 24/7 gate would miss every exit and return. |
+| Test runs on videos write to `outputs/test_runs/` | Repeated test runs filled the real register with duplicate rows. |
+
+Rejected: treating a 1-character look-alike as the same vehicle if it was
+"seen just before". On `cb3.mp4` that merged real fleet buses passing
+seconds apart (`TN48BK2198` / `TN48BK2199`, `TN48BJ2437` / `TN48BJ2467`).
+
+**Results**
+
+| Video | Vehicles | Result |
+|---|---|---|
+| `cb7.mp4` | 4 buses + 1 car | all 5 correct, including bus 68's half-second rear plate `TN48BJ1175` (missed before); no extra entries |
+| `cb3.mp4` | college buses | all buses logged; 1 extra entry (`TN08BK2129`, far reads seen in the same frames as the real `TN48BK2129`) |
+| `gate_sample.mp4` (main gate CCTV) | 5 cars + bikes, an auto | 5 cars logged once each; the two-row plate `TN 48 / AJ 2072` is read as `TN48A1072` (plate only 63 px wide); bikes and the auto not logged (see below) |
+
+Why bikes and the auto were not logged on `gate_sample.mp4`: bikes are
+~41 px wide in that wide view (median of 222 sampled frames), and no bike
+plate was detected in any of them. The auto's plate was found twice, 48 px
+wide, and was unreadable. That is a camera-view problem: the plates are a
+few pixels tall. Whether the plate detector handles bike plates well can
+only be judged on footage where bikes are big enough, i.e. from the real
+gate camera.
+
+The remaining errors are resolution problems, which the camera placement in
+[JETSON.md](JETSON.md) §4 and retraining ([RETRAINING.md](RETRAINING.md))
+address.
+
+## Earlier fixes
+
 These changes are in `src/lpr.py` (the pipeline engine used by both `webcam.py` and
 `videotest.py`). Search it for `ACCURACY FIXES` to find the new settings.
 

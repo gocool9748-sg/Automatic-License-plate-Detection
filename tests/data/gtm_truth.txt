@@ -1,0 +1,261 @@
+# Ground truth for videos/gtm.mp4 (main-gate camera, 30 min, 2688x1520 @ 25 fps).
+# One vehicle per line: PLATE  mm:ss (video time the vehicle appears).
+# Only plates a person can read with confidence from the video are listed;
+# vehicles whose plate is too small / blurred to read are left out (see the
+# "not readable" notes). Labelled by viewing the plate crops of every
+# vehicle track (python anpr.py --video videos/gtm.mp4 --debug).
+# Built from the plate crops of BOTH pipelines (anpr.py --debug and the
+# earlier lpr.py), so neither is favoured; '(added)' marks plates found
+# when checking each pipeline's records that matched no truth entry.
+TN20CJ5848  00:32   # bus (painted + bumper plate)
+TN72BB6554  00:37   # car
+TN45CB9195  00:39   # SUV
+TN30BK9136  01:28   # car, yellow plate
+TN48CZ9622  01:36   # SUV
+TN48BA7756  01:39   # car
+TN45CF0510  01:51   # bike, green EV, two-row
+TN47AE5217  02:03   # bike, two-row
+TN48BK0543  02:07   # bike, two-row
+TN48BL6882  03:07   # bike, two-row
+TN48BX1892  03:09   # bike, two-row
+TN81K3326   03:25   # SUV
+TN42T3784   03:27   # bike, two-row
+TN81AX5899  03:36   # bike, two-row (added from the earlier pipeline's crop)
+TN45BE4296  03:38   # car
+TN48BE2846  03:38   # car
+TN48AA8062  03:54   # bike, two-row
+TN57CF4439  04:06   # SUV, green EV
+TN48AU9630  04:06   # SUV (added; earlier pipeline's crop is clearer)
+TN48BE8881  04:14   # bike, two-row
+TN48BJ6153  04:30   # bike, two-row
+TN48BH6208  04:31   # bike, two-row (added)
+TN10CB4480  04:48   # car
+TN48AJ4870  04:54   # bike, two-row
+TN50BU7812  05:02   # SUV
+TN48BM3352  05:10   # SUV, green EV
+TN45BR4012  05:44   # SUV
+TN45AM5832  05:48   # car, two-row rear plate
+TN49CK1050  06:13   # SUV
+TN48U5832   06:24   # car, orange plate
+TN81AZ7012  06:31   # SUV
+TN48BV7110  06:36   # car, yellow
+TN05CE2905  06:40   # bike, two-row
+TN45AP7755  06:42   # car
+TN45BA1102  06:50   # SUV
+TN81J9572   06:56   # bike, two-row
+TN48BL8770  06:57   # bike, two-row
+TN48BR4444  07:09   # SUV
+TN48AC5313  07:13   # bike, two-row
+TN46AH0376  07:19   # SUV, green EV
+TN45CJ5874  07:26   # SUV, green EV
+TN31AP4273  07:28   # bike, two-row
+TN48M0573   07:32   # bike, two-row
+TN38AA2606  07:39   # bike, two-row
+TN48AJ8040  07:41   # bike, two-row
+TN49CL3937  07:43   # bike, two-row
+TN48BH1729  07:49   # car
+TN48AF3604  08:10   # bike, two-row
+TN49DZ9771  08:31   # SUV
+TN68X1238   08:42   # car
+PY01CQ1144  08:42   # car (Puducherry)
+TN58CU6179  09:10   # bike, two-row (added)
+TN48BL8910  09:19   # bike, two-row
+KA09MM7615  09:21   # SUV, green EV (added)
+TN49AS2198  09:27   # car, orange
+TN55CU9528  09:28   # SUV, green EV
+TN10BL5675  09:57   # car
+TN81K3295   10:01   # SUV
+TN81K4822   10:07   # bike, two-row
+TN67BR8433  10:12   # SUV
+TN48BA9858  10:14   # bike, two-row
+TN49CU1789  10:17   # bike, two-row
+TN81C8168   10:20   # bike, two-row
+TN06T7076   10:21   # car
+TN69BU9805  10:33   # car
+TN16Z5687   10:35   # bike, two-row
+TN48BA4209  10:43   # LCV, yellow, two-row
+TN48CZ2882  10:43   # car
+TN20DA4704  10:48   # bus, yellow
+PY01BR3592  10:53   # car
+TN15W5128   10:55   # bike, two-row
+TN81AY4384  10:59   # SUV
+TN23CB1590  11:01   # bike, two-row (added)
+TN48BL4570  11:03   # bike, two-row
+TN48BA0344  11:18   # SUV
+TN39DY7283  11:21   # bike, two-row
+TN11AZ3181  11:22   # SUV
+TN48BX3046  11:29   # car
+TN48AY4333  11:33   # bike, two-row
+TN45CB2796  11:57   # car
+TN55BL6477  12:04   # SUV
+TN48AQ3926  12:20   # SUV
+TN75BB0725  12:23   # SUV
+TN75AT9226  12:24   # LCV, yellow, two-row
+TN46Z1377   12:26   # car
+TN38DP3160  12:29   # SUV
+TN48BZ5073  12:32   # SUV
+TN48BT4176  12:39   # bike, two-row
+TN47S3440   12:51   # bike, two-row
+TN48AL8052  12:55   # bike, two-row
+TN48BM2909  13:18   # car
+TN48BK5853  13:25   # LCV, yellow, two-row
+TN48AE0241  13:34   # car
+TN48BA2525  13:34   # car
+TN81V2479   13:41   # bike, two-row
+TN48CZ4419  13:52   # bike, two-row
+TN48BH1688  13:56   # bike, two-row
+TN34Z4102   14:01   # bike, two-row
+TN81A7515   14:08   # car
+TN18V8489   14:35   # minibus
+TN81AX9487  14:39   # LCV, yellow, two-row (added)
+TN74BL2791  14:49   # bike, two-row (added from the earlier pipeline's crop)
+TN96C6501   14:55   # car (added)
+TN48AB8552  15:03   # bike, two-row
+TN81B3231   15:21   # bike, two-row
+TN48BE4626  15:27   # bike, two-row
+PY05L4737   15:39   # SUV
+TN48AQ3865  15:47   # SUV
+TN60AB2165  15:55   # bike, two-row
+TN45CD6238  16:00   # car
+TN55AR7075  16:30   # bike, two-row
+TN49BA7211  16:30   # bike, two-row
+TN48CV7484  16:35   # bike, two-row
+TN48AF6896  16:37   # car
+TN90B9480   16:38   # bike, two-row
+TN45BK7629  16:42   # bike, two-row
+TN55BE4509  16:52   # SUV
+TN45CA4737  16:57   # SUV
+TN48AD4383  17:00   # bike, two-row
+TN45CW5455  17:05   # SUV
+TN19C3157   17:08   # bus, yellow
+TN48BL2839  17:13   # auto, yellow, two-row
+TN48AJ3525  17:15   # bike, two-row
+TN48AA2796  17:16   # LCV, orange, two-row
+TN81D2297   17:19   # car
+TN61L8687   17:21   # SUV
+TN31Y9382   17:28   # bike, two-row
+TN48BM7902  17:50   # car
+TN83E5225   17:58   # bike, two-row
+TN59CL3978  18:01   # bike, two-row
+TN46U5963   18:10   # SUV
+TN48AE7351  18:30   # LCV, orange, two-row
+TN74AH4182  18:40   # LCV, yellow, two-row
+TN49CE9021  18:48   # bike, two-row
+TN34Z3004   18:49   # car
+TN81E6510   19:03   # LCV, yellow, two-row
+TN48BL8352  19:05   # bike, two-row
+TN45BM5769  19:20   # car
+TN49AX3576  19:26   # bike, two-row
+TN48BL2940  19:31   # bike, two-row
+TN45AV9121  19:32   # bike, two-row
+TN47AP0424  19:35   # bike, two-row
+TN48BH9642  19:37   # SUV
+TN48AF9626  19:40   # bike, two-row
+TN49CS9985  19:49   # SUV
+TN81K1999   19:53   # SUV
+TN48BH5096  19:58   # bike, two-row
+TN30BE0858  20:22   # bike, two-row
+TN67BE3462  20:25   # bike, two-row
+TN45CF9348  20:27   # SUV
+TN47AF4369  20:29   # car
+TN82L3024   20:32   # bike, two-row
+TN74BJ1275  20:35   # SUV
+TN55CV7945  20:35   # LCV, yellow, two-row (added)
+TN57BK8051  20:48   # car
+TN47CX5683  20:51   # bike, two-row
+TN46AH4605  20:54   # bike, two-row
+TN48BM6725  21:06   # bike, two-row
+TN48AK4574  21:12   # bike, two-row
+TN48P4889   21:15   # bike, two-row
+TN70P9376   21:19   # SUV
+TN48BK8197  21:26   # SUV (added)
+KL07BW1900  21:30   # minibus (Kerala)
+TN81Y3453   21:32   # car (added)
+TN45CD5853  21:35   # SUV
+TN45AL3754  21:37   # car
+TN41BE5756  21:39   # SUV
+TN81K4915   21:41   # SUV
+TN48BE9590  21:45   # bike, two-row
+TN48AK9020  21:50   # bike, two-row
+TN02CB2683  21:54   # SUV
+TN23CS7225  22:10   # SUV
+TN48AB7326  22:20   # bike, two-row
+TN61H4530   22:28   # bike, two-row
+TN84W3668   22:35   # bike, two-row
+TN48BE3579  22:38   # LCV, yellow, two-row
+TN48BY2251  22:40   # bike, two-row
+TN48W1452   22:46   # car
+TN45CE9322  22:47   # LCV, yellow, two-row (added)
+KL37F6045   22:49   # SUV (Kerala)
+TN46AJ7977  22:51   # bike, two-row
+TN45CJ5404  22:55   # bike, two-row
+TN45AT1829  23:02   # car
+TN48AV9231  23:03   # bike, two-row
+TN45BF9184  23:04   # car
+TN45BS5343  23:06   # car
+TN14K9576   23:08   # bike, two-row
+TN48BF1942  23:10   # LCV, yellow, two-row
+TN48BH7629  23:31   # SUV
+TN36AQ7423  23:37   # bike, two-row
+TN48BV5224  23:43   # bike, two-row (added from the earlier pipeline's crop)
+TN64AF9797  23:49   # SUV
+TN45BR4246  23:57   # car
+TN69AR5064  24:06   # bike, two-row
+TN51AJ8381  24:07   # bike, two-row
+TN55AQ8587  24:27   # car
+TN48CY6223  24:30   # bike, two-row
+TN45AS8867  24:48   # bike, two-row
+TN37DZ6801  24:56   # bike, two-row
+TN48U2668   25:08   # bike, two-row
+TN48T5504   25:08   # bike, two-row
+TN48V0859   25:09   # bike, two-row
+TN12AV9589  25:11   # SUV
+TN48AB9677  25:12   # bike, two-row
+TN34AK6708  25:15   # bike, two-row
+TN50AW1997  25:25   # bike, two-row
+TN48AL4995  25:33   # LCV, yellow, two-row
+TN48BM3146  25:45   # bike, two-row
+TN75BK5109  25:51   # bike, two-row
+TN13AH2535  25:54   # bike, two-row
+TN57AF6018  25:57   # bike, two-row
+TN49BE3918  26:01   # car
+TN48AM9164  26:10   # bike, two-row
+TN10BF8959  26:11   # bike, two-row
+TN48BD5958  26:24   # bike, two-row
+TN67BE4836  26:32   # bike, two-row
+TN38DA7048  26:38   # car
+TN31BC3456  26:43   # bike, two-row
+KA20EC4492  26:43   # bike, two-row (Karnataka)
+TN06T6243   26:45   # bike, two-row (added)
+TN48AJ1093  26:59   # bike, two-row
+TN31AB9012  26:59   # bike, two-row
+TN45CJ5774  27:13   # SUV
+TN48S4097   27:15   # bike, two-row
+TN48BF5773  27:23   # LCV, orange
+TN48BF2878  27:27   # SUV
+TN81U6923   27:29   # SUV
+TN48BK2104  27:37   # bus, yellow
+TN47Y5364   27:39   # bike, two-row
+AP40HJ2035  27:45   # bike, two-row (Andhra Pradesh)
+TN48U2671   27:49   # bike, two-row
+TN48AS1467  27:50   # bike, two-row
+TN48BL5999  27:57   # SUV
+TN82F0292   28:00   # bike, two-row
+TN48AV3967  28:06   # bike, two-row
+TN48M6008   28:08   # bike, two-row
+TN48BX7593  28:12   # bike, two-row
+TN48BC5823  28:14   # car
+TN68AU9250  28:42   # bike, two-row
+TN84M8237   28:55   # bike, two-row
+TN48AL8808  28:59   # bike, two-row
+TN81D6652   29:04   # bike, two-row
+TN81J6698   29:13   # bike, two-row
+TN48AV5215  29:29   # bike, two-row
+TN48AS1531  29:50   # bike, two-row
+TN61AE6777  30:02   # SUV, green EV
+
+# Not listed (could not be read with confidence): most motorbikes whose
+# two-row plates are under ~80 px wide or motion-blurred, plates partly out
+# of the picture, and the orange LCV TN48BK971? (17:36 and 29:48, last digit
+# 6 or 8). Parked in view and not new visits: SUV TN50BU7812 at 06:06 (came
+# in at 05:02) and the yellow LCV TN75AT9226 from 13:02 to 14:35.

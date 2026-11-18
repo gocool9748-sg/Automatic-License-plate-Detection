@@ -29,7 +29,7 @@ def restore_settings():
         setattr(lpr, k, v)
 
 
-@pytest.mark.parametrize("launcher", ["webcam", "videotest"])
+@pytest.mark.parametrize("launcher", ["webcam", "videotest", "gate"])
 def test_launcher_settings_exist_and_apply(launcher, restore_settings):
     module = importlib.import_module(launcher)
     lpr.configure(**module.SETTINGS)

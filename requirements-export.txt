@@ -1,0 +1,24 @@
+# Only needed to (re)create models/plate_ocr.onnx from the Paddle weights
+# (models/model.safetensors) - e.g. after fine-tuning the OCR. Use a SEPARATE
+# virtual environment; paddle2onnx 2.1 is built against Paddle 3.1 and fails
+# to load with newer Paddle versions:
+#
+#   python -m venv exportenv
+#   exportenv\Scripts\activate          (Linux: source exportenv/bin/activate)
+#   pip install -r requirements-export.txt
+#   python tools/export_ocr_onnx.py
+paddlepaddle==3.1.1
+paddle2onnx==2.1.0
+safetensors>=0.4.0
+setuptools
+opencv-python-headless>=4.8.0
+numpy<2.3
+PyYAML>=6.0
+# imported by PaddleOCR's model code
+requests
+tqdm
+shapely
+scikit-image
+pyclipper
+lmdb
+rapidfuzz

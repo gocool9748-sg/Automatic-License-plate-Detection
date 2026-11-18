@@ -1,0 +1,51 @@
+# ANPR settings (python anpr.py). Only what differs from the defaults in
+# src/gate_anpr/config.py needs to be here; every setting is listed there with
+# a comment. Coordinates (zone, line) are fractions of the picture (0-1).
+
+device: auto            # auto = CUDA GPU if available, else CPU (with a warning)
+half: true              # FP16 on the GPU
+
+models:
+  vehicle: models/uvh26_vehicle.pt
+  plate: models/best.pt
+  ocr: models/plate_ocr.onnx
+  prefer_tensorrt: true # models/<name>.engine is used when it exists (tools/export_tensorrt.py)
+
+quality:
+  min_width: 100        # px - single-row plates narrower than this are not read
+  min_width_two_row: 60 # px - two-row (bike / auto) plates
+
+output:
+  dir: outputs          # anpr.db, evidence/, register/, logs/
+
+home_state: TN
+
+cameras:
+  # Fill in the real addresses. Each camera runs in its own process.
+  - name: gate_in
+    source: rtsp://USER:PASSWORD@192.168.1.64:554/Streaming/Channels/101
+    transport: tcp      # tcp or udp
+    decoder: auto       # auto / nvdec / hw / cpu
+    enabled: false      # set true once the address is filled in
+    zone: []            # e.g. [[0.0, 0.3], [1.0, 0.3], [1.0, 1.0], [0.0, 1.0]]
+    line: []            # e.g. [[0.0, 0.6], [1.0, 0.6]]
+    entry_side: left
+    direction: auto     # or entry / exit for a one-way lane camera
+    motion_entry: down
+
+  - name: gate_out
+    source: rtsp://USER:PASSWORD@192.168.1.65:554/Streaming/Channels/101
+    transport: tcp
+    decoder: auto
+    enabled: false
+    zone: []
+    line: []
+    direction: auto
+    motion_entry: up
+
+  # The gate recording used for testing (python anpr.py --video videos/gtm.mp4
+  # picks up this camera's zone / line settings because the file name matches).
+  - name: gtm
+    source: videos/gtm.mp4
+    enabled: false
+    motion_entry: down

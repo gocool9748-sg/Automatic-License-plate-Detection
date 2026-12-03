@@ -136,12 +136,41 @@ def run_camera(cfg, camera, *, video=False, realtime=True, speed=1.0, start_s=0.
 
     shared = {"result": None, "det_fps": 0.0}
     lock = threading.Lock()
+    status_path = os.path.join(out_dir, "status", f"{name}.json")
+    started = time.time()
+
+    def write_status(state="running"):
+        """Heartbeat for the dashboard (dashboard.py): outputs/status/<camera>.json."""
+        try:
+            st = source.stats()
+            stages = stats.summary(recent=True)["stages"]
+            with lock:
+                det_fps = shared["det_fps"]
+            data = dict(camera=name, state=state, updated=time.time(), started=started,
+                        connected=bool(st["connected"]), decoder=st["backend"],
+                        frames_received=st["received"], frames_dropped=st["dropped"],
+                        reconnects=st["reconnects"], fps=round(det_fps, 1),
+                        vehicles_logged=pipeline.events_logged,
+                        e2e_p50_ms=round(stages["e2e"]["p50"], 1) if "e2e" in stages else None,
+                        log_p50_ms=round(stages["log"]["p50"], 1) if "log" in stages else None,
+                        store_errors=store.errors)
+            os.makedirs(os.path.dirname(status_path), exist_ok=True)
+            tmp = status_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            os.replace(tmp, status_path)
+        except Exception as e:  # the dashboard is optional - never stop the camera
+            log.debug("[%s] status file not written: %s", name, e)
 
     def loop():
         last_report = time.perf_counter()
+        last_status = 0.0
         last_t = None
         last_err = ""
         while not stop.is_set():
+            if time.perf_counter() - last_status >= 2.0:
+                last_status = time.perf_counter()
+                write_status()
             frame = source.read(timeout=0.5)
             if frame is None:
                 if source.finished:
@@ -209,6 +238,7 @@ def run_camera(cfg, camera, *, video=False, realtime=True, speed=1.0, start_s=0.
             log.exception("[%s] closing the pipeline failed", name)
         source.stop()
         store.close()
+        write_status("stopped")
 
     elapsed = time.perf_counter() - t_run
     st = source.stats()

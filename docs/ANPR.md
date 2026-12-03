@@ -121,6 +121,47 @@ and end-to-end latency, and the last logged vehicle with its direction.
 * `outputs/register/<date>_anpr.csv` - final events, appended as they happen.
 * `outputs/logs/anpr_<camera>.log` - rotating log with a p50/p95 latency
   table every 30 s.
+* `outputs/status/<camera>.json` - heartbeat every 2 s (connected, fps,
+  dropped frames, reconnects, latency) for the dashboard.
+
+### Dashboard
+
+```
+python dashboard.py --add-user admin   # once: create an account (asks for the password)
+python dashboard.py                    # http://localhost:8080 on the lab PC
+python dashboard.py --host 0.0.0.0     # also http://<lab PC IP>:8080 from other PCs
+python dashboard.py --out outputs/test_runs/gtm_anpr_final   # look at a test run
+```
+
+A web page that refreshes itself every 3 s: camera status (online / no video
+/ offline), the day's totals (vehicles, read, unread, entries, exits, unique
+plates, known buses), the latest vehicle with its proof photos, vehicles per
+hour and per type, and the vehicle log. The log can be searched by part of a
+plate and filtered by day, camera, direction, read / unread / known bus and
+vehicle type, and exported to CSV. Click any vehicle to see its photos and
+the plate's other sightings. "Unread" vehicles that still have a
+low-confidence guess show it as "best guess", so a search finds them.
+
+The dashboard opens `anpr.db` read-only, so it can be started and stopped at
+any time while `anpr.py` runs. For other PCs to reach it with
+`--host 0.0.0.0`, allow port 8080 in the Windows firewall.
+
+**Login.** Every page, photo, API call and CSV export needs a login. Accounts
+are in `config/dashboard_users.json` (not in git; passwords are stored only as
+salted PBKDF2 hashes):
+
+```
+python dashboard.py --add-user NAME      # create, or change the password
+python dashboard.py --remove-user NAME   # also ends that user's open sessions
+python dashboard.py --list-users
+```
+
+The dashboard will not start without at least one account. A login lasts
+12 hours, and restarting the dashboard logs everyone out. After 5 wrong
+passwords, that PC is blocked for 5 minutes. `--no-login` turns the login off,
+and only works together with `--host 127.0.0.1` (this PC only). The page is
+plain HTTP, so passwords cross the network unencrypted. That is acceptable
+on the college LAN, but don't expose port 8080 to the internet.
 
 ### TensorRT
 

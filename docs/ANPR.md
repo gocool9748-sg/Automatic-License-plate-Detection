@@ -199,6 +199,19 @@ sign-in off and only works with `--host 127.0.0.1`. The page is plain HTTP,
 so passwords cross the network unencrypted - fine on the college LAN, but
 don't expose port 8080 to the internet.
 
+**Account site (optional).** The accounts can instead be managed on a
+separate website hosted on Render (`admin_site/`, `render.yaml`). The dashboard
+then pulls them every minute and keeps a copy, so sign-in still works offline.
+While linked, the dashboard's Users page is read-only and passwords are changed
+on the account site. A list with no admin, or from a different (reset)
+database, is refused and the last copy is kept. Setup and the free-plan limits
+are in [admin_site/README.md](../admin_site/README.md).
+
+```
+python dashboard.py --link-account-server https://<site>.onrender.com   # asks for SYNC_KEY
+python dashboard.py --unlink-account-server
+```
+
 ### TensorRT
 
 `python tools/export_tensorrt.py --benchmark` builds FP16 engines next to the

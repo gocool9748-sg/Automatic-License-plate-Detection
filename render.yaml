@@ -1,0 +1,29 @@
+# Render Blueprint for the Gate ANPR account site (admin_site/).
+# Render -> New -> Blueprint -> pick this repository. See admin_site/README.md.
+databases:
+  - name: gate-anpr-accounts-db
+    plan: free            # free Postgres expires after 30 days (+14 days grace) - see README
+    databaseName: gate_accounts
+    user: gate_accounts
+
+services:
+  - type: web
+    name: gate-anpr-accounts
+    runtime: python
+    plan: free            # sleeps after 15 min without requests; the gate's sync keeps it awake
+    buildCommand: pip install -r admin_site/requirements.txt
+    startCommand: python -m admin_site
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: DATABASE_URL
+        fromDatabase:
+          name: gate-anpr-accounts-db
+          property: connectionString
+      - key: SYNC_KEY          # the gate dashboard needs this value (Environment tab)
+        generateValue: true
+      - key: SETUP_TOKEN       # needed once, to create the first admin at /setup
+        generateValue: true
+      - key: TRUST_PROXY
+        value: "1"

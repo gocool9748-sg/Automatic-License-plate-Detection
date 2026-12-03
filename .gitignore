@@ -17,6 +17,10 @@ awiros_venv/
 *.env
 # Dashboard accounts (password hashes) - created on each PC with dashboard.py --add-user
 config/dashboard_users.json
+# Link to the account site (contains the sync key) - made by dashboard.py --link-account-server
+config/account_sync.json
+# Account site run locally (python -m admin_site)
+accounts.db*
 
 # Debug/output (everything a run writes goes to outputs/)
 outputs/

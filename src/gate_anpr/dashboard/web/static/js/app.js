@@ -211,6 +211,7 @@ async function boot() {
   state.me = me.user;
   state.login = me.login;
   state.categories = me.categories;
+  state.accounts = me.accounts || null;
   try { state.options = await api("/api/options", { quiet: true }); } catch { /* filters fill in later */ }
   shell();
   if (!location.hash) history.replaceState(null, "", "#/live");

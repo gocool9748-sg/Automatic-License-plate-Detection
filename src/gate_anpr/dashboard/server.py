@@ -131,9 +131,10 @@ def public_user(u):
 # ------------------------------------------------------------------ the application
 
 class App:
-    def __init__(self, cfg, out_dir, app_db_path, login=True):
+    def __init__(self, cfg, out_dir, app_db_path, login=True, managed_by=None):
         self.cfg = cfg
         self.login_required = login
+        self.managed_by = managed_by     # account site URL when the accounts are synced from it
         self.appdb = AppDB(app_db_path)
         self.data = EventData(cfg, out_dir, app_db_path)
         self.limiter = security.FailureLimiter()
@@ -179,6 +180,20 @@ class App:
 
     def audit(self, req, action, detail=""):
         self.appdb.audit(req.who, action, detail, req.ip)
+
+    def local_accounts_only(self):
+        """Account changes are made on the account site while this dashboard is linked."""
+        if self.managed_by:
+            raise AppError(f"Accounts are managed on the account site ({self.managed_by}). Make the change "
+                           "there - it reaches this dashboard within a minute.")
+
+    def accounts_info(self):
+        if not self.managed_by:
+            return None
+        m = self.appdb.get_meta()
+        num = lambda k: float(m[k]) if m.get(k) else None
+        return {"managed_by": self.managed_by, "last_ok": num("sync_last_ok"),
+                "last_attempt": num("sync_last_attempt"), "error": m.get("sync_error") or ""}
 
     # -- static files ---------------------------------------------------
 
@@ -264,7 +279,7 @@ class App:
         @r("GET", "/api/me")
         def me(req):
             return jresp({"user": public_user(req.user), "login": self.login_required,
-                          "categories": CATEGORIES, "roles": ROLES})
+                          "categories": CATEGORIES, "roles": ROLES, "accounts": self.accounts_info()})
 
         # -- data --
         @r("GET", "/api/summary")
@@ -404,6 +419,7 @@ class App:
 
         @r("POST", "/api/users", role="admin")
         def user_add(req):
+            self.local_accounts_only()
             b = req.json()
             uid = appdb.create_user(b.get("username", ""), b.get("password", ""), b.get("role", "operator"),
                                     b.get("display_name", ""), created_by=req.who)
@@ -413,6 +429,7 @@ class App:
 
         @r("PUT", r"/api/users/(\d+)", role="admin")
         def user_edit(req, uid):
+            self.local_accounts_only()
             uid = int(uid)
             b = req.json()
             before = appdb.user(uid)
@@ -431,6 +448,7 @@ class App:
 
         @r("POST", r"/api/users/(\d+)/password", role="admin")
         def user_password(req, uid):
+            self.local_accounts_only()
             uid = int(uid)
             u = appdb.user(uid)
             if not u:
@@ -442,6 +460,7 @@ class App:
 
         @r("DELETE", r"/api/users/(\d+)", role="admin")
         def user_delete(req, uid):
+            self.local_accounts_only()
             uid = int(uid)
             if uid == req.user["id"]:
                 raise AppError("You cannot delete your own account.")
@@ -456,6 +475,7 @@ class App:
         def own_password(req):
             if not req.user["id"]:
                 raise AppError("Login is turned off (--no-login).")
+            self.local_accounts_only()
             b = req.json()
             if not appdb.check_password(req.user["id"], b.get("current", "")):
                 raise AppError("Your current password is not right.")
@@ -654,7 +674,15 @@ def build_parser():
     acct.add_argument("--reset-password", metavar="NAME", help="set a new password and exit")
     acct.add_argument("--remove-user", metavar="NAME", help="delete an account and exit")
     acct.add_argument("--list-users", action="store_true", help="list the accounts and exit")
+    acct.add_argument("--link-account-server", metavar="URL",
+                      help="take the accounts from the account site (admin_site/ on Render) and exit")
+    acct.add_argument("--unlink-account-server", action="store_true",
+                      help="stop syncing; the current accounts stay and can be edited here again")
     p.add_argument("--role", choices=ROLES, default="admin", help="with --add-user (default admin)")
+    p.add_argument("--gate-name", help="with --link-account-server: name shown on the account site "
+                                       "(default: this computer's name)")
+    p.add_argument("--yes", action="store_true", help="with --link-account-server: do not ask before "
+                                                      "replacing the accounts")
     p.add_argument("--no-login", action="store_true",
                    help="turn the login off (only allowed with --host 127.0.0.1)")
     return p
@@ -668,13 +696,77 @@ def ask_password(name):
     return pw
 
 
+def link_account_server(appdb, url, gate_name=None, yes=False, key=None):
+    """--link-account-server: fetch the list once, show it, replace the local accounts, save the link."""
+    from . import sync
+    url = url.rstrip("/")
+    if not url.startswith("https://") and not url.startswith(("http://127.0.0.1", "http://localhost")):
+        print("Use the https:// address of the account site (e.g. https://gate-anpr-accounts.onrender.com).")
+        return 2
+    key = key or os.environ.get("ANPR_SYNC_KEY") or getpass.getpass(
+        "Sync key (Render -> the account site -> Environment -> SYNC_KEY): ").strip()
+    gate_name = gate_name or sync.default_gate_name()
+    print(f"Contacting {url} (can take up to a minute if it is asleep)...")
+    try:
+        payload = sync.fetch_accounts(url, key, gate_name)
+    except sync.SyncError as e:
+        print(f"Not linked: {e}")
+        return 1
+    admins, operators, disabled = sync.summarize(payload["users"])
+    print(f"The account site has {len(payload['users'])} account(s):")
+    print(f"  admins:    {', '.join(admins) or '-'}")
+    print(f"  operators: {', '.join(operators) or '-'}")
+    if disabled:
+        print(f"  disabled:  {', '.join(disabled)}")
+    if not admins:
+        print("Not linked: the list has no active admin.")
+        return 1
+    local = [u["username"] for u in appdb.users()]
+    gone = sorted(set(n.lower() for n in local) - set(u["username"].lower() for u in payload["users"]))
+    print(f"This replaces the {len(local)} account(s) on this computer"
+          + (f"; these lose access: {', '.join(gone)}" if gone else "") + ".")
+    if not yes and input("Link and replace the accounts? [y/N] ").strip().lower() not in ("y", "yes"):
+        print("Nothing changed.")
+        return 1
+    try:
+        changes = appdb.replace_users(payload["users"])
+    except AppError as e:
+        print(f"Not linked: {e}")
+        return 1
+    sync.save_link({"url": url, "key": key, "instance_id": payload["instance_id"], "gate_name": gate_name,
+                    "linked_at": time.strftime("%Y-%m-%d %H:%M:%S")})
+    appdb.set_meta(sync_last_ok=time.time(), sync_last_attempt=time.time(), sync_error="",
+                   sync_revision=payload.get("revision", ""), sync_instance=payload["instance_id"],
+                   sync_users=len(payload["users"]))
+    appdb.audit("", "accounts.link", f"{url} as {gate_name}: " + ", ".join(f"{k} {v}" for k, v in changes.items() if v))
+    print(f"Linked as '{gate_name}'. Accounts now come from {url} (checked every minute).")
+    print("Restart the dashboard if it is running. The sync key is saved in config/account_sync.json - keep it private.")
+    return 0
+
+
 def main(argv=None):
+    from . import sync
     args = build_parser().parse_args(argv)
     cfg = cfgmod.load_config(args.config)
     base_out = cfgmod.resolve_path(cfg["output"]["dir"])
     out = args.out or base_out
     appdb = AppDB(args.app_db or os.path.join(base_out, "dashboard.db"))
     import_old_users(appdb)
+    link = sync.load_link()
+
+    if args.link_account_server:
+        return link_account_server(appdb, args.link_account_server, args.gate_name, args.yes)
+    if args.unlink_account_server:
+        if sync.remove_link():
+            appdb.audit("", "accounts.unlink", "accounts are local again")
+            print("Unlinked. The current accounts stay on this computer and can be edited here again.")
+            return 0
+        print("This dashboard is not linked to an account site.")
+        return 1
+    if link and (args.add_user or args.reset_password or args.remove_user):
+        print(f"Accounts are managed on the account site: {link['url']}\n"
+              "Make the change there, or run --unlink-account-server first.")
+        return 1
 
     try:
         if args.add_user:
@@ -722,21 +814,31 @@ def main(argv=None):
     if args.no_login and args.host not in ("127.0.0.1", "localhost"):
         print("--no-login is only allowed with --host 127.0.0.1 (this PC only).")
         return 2
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    syncer = None
+    if link and not args.no_login:
+        syncer = sync.AccountSync(appdb, link)
+        try:
+            syncer.sync_once()           # first pull before serving (the gate keeps its copy if this fails)
+        except sync.SyncError as e:
+            print(f"Account sync: {e} - using the accounts already on this computer.")
     if not args.no_login and not appdb.has_users():
         print("No dashboard accounts yet. Create the first (admin) account:\n"
-              "    python dashboard.py --add-user admin")
+              "    python dashboard.py --add-user admin\n"
+              "or take them from the account site:  python dashboard.py --link-account-server https://...")
         return 2
-
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     import_known_plates(appdb, cfg)
-    app = App(cfg, out, appdb.path, login=not args.no_login)
+    app = App(cfg, out, appdb.path, login=not args.no_login, managed_by=link["url"] if syncer else None)
+    if syncer:
+        syncer.start()
     server = Server((args.host, args.port), make_handler(app))
     shown = "localhost" if args.host in ("127.0.0.1", "0.0.0.0") else args.host
     print(f"Gate ANPR dashboard: http://{shown}:{args.port}/")
     if args.host == "0.0.0.0":
         print(f"  other PCs:  http://<this PC's IP>:{args.port}/")
     print(f"  vehicle log: {app.data.db_path}")
-    print(f"  accounts:    {appdb.path}" + ("   (login OFF)" if args.no_login else ""))
+    print(f"  accounts:    {appdb.path}" + ("   (login OFF)" if args.no_login else "")
+          + (f"   synced from {link['url']}" if syncer else ""))
     print("Ctrl+C to stop.")
     try:
         server.serve_forever()

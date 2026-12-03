@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Set up · Gate ANPR Accounts</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/js/theme.js"></script>
+<script type="module" src="/site/js/setup.js"></script>
+</head>
+<body>
+<div class="login-side" style="min-height:100vh">
+  <div class="login-card" style="width:min(460px,100%)">
+    <div class="row" style="gap:12px">
+      <span class="logo"><svg class="icon" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg></span>
+      <div><b style="font-size:17px">Gate ANPR Accounts</b><div class="muted small">First-time setup</div></div>
+    </div>
+    <div><h2>Create the first admin</h2>
+      <p class="lead">This page only works once, while there are no accounts yet. You need the <b>SETUP_TOKEN</b> from Render → your web service → <b>Environment</b>.</p></div>
+    <form class="surface" id="setup-form" novalidate autocomplete="off">
+      <div id="setup-msg" hidden></div>
+      <div class="field"><label for="token">Setup token</label>
+        <input class="input" id="token" name="token" autocomplete="off" spellcheck="false" required style="font-family:var(--mono)"></div>
+      <div class="form-row">
+        <div class="field"><label for="username">User name</label><input class="input" id="username" name="username" placeholder="admin" maxlength="32" required></div>
+        <div class="field"><label for="display_name">Full name</label><input class="input" id="display_name" name="display_name" maxlength="64"></div>
+      </div>
+      <div id="pw-slot"></div>
+      <button class="btn btn-primary btn-lg btn-block" type="submit" id="setup-btn">Create admin and sign in</button>
+    </form>
+  </div>
+</div>
+</body>
+</html>

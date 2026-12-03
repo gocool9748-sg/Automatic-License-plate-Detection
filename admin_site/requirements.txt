@@ -1,0 +1,2 @@
+# The account site (Render). Everything else is the Python standard library.
+psycopg[binary]>=3.1,<4

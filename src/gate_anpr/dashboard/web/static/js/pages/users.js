@@ -116,15 +116,25 @@ function resetPassword(u) {
   return m.done;
 }
 
+function syncBanner(a) {
+  const ok = a.last_ok && !a.error;
+  return `<div class="form-note ${ok ? "" : "warn"}" style="align-items:center">${icon(ok ? "refresh" : "alert", "sm")}
+    <span style="flex:1">Accounts are managed on the <b>account site</b> and synced here every minute
+      (last sync ${esc(agoEpoch(a.last_ok))}${a.error ? ` - <b>problem:</b> ${esc(a.error)}` : ""}). This list is read-only.</span>
+    <a class="btn btn-sm" href="${esc(a.managed_by)}" target="_blank" rel="noopener">${icon("users", "sm")}Open account site</a></div>`;
+}
+
 export default {
   title: "Users",
   adminOnly: true,
   render(root) {
+    const managed = state.accounts && state.accounts.managed_by ? state.accounts : null;
     root.innerHTML = `
       <div class="page-head">
         <div><h1>Users</h1><p>Who can sign in to the dashboard, and what they can do.</p></div>
-        <button class="btn btn-primary" id="us-add">${icon("plus", "sm")}Add user</button>
+        ${managed ? "" : `<button class="btn btn-primary" id="us-add">${icon("plus", "sm")}Add user</button>`}
       </div>
+      ${managed ? syncBanner(managed) : ""}
       <article class="card"><div class="table-wrap"><table class="table">
         <thead><tr><th>User</th><th>Role</th><th>Status</th><th>Last sign-in</th><th>Signed in on</th><th>Password changed</th><th></th></tr></thead>
         <tbody id="us-rows">${skeletonRows(4, 7)}</tbody></table></div></article>`;
@@ -148,11 +158,11 @@ export default {
           <td class="muted">${esc(agoEpoch(u.last_login))}</td>
           <td class="muted">${u.sessions ? `${u.sessions} device${u.sessions > 1 ? "s" : ""}` : "—"}</td>
           <td class="muted">${esc(agoEpoch(u.pw_changed_at))}</td>
-          <td class="num"><div class="btn-group" style="justify-content:flex-end;flex-wrap:nowrap">
+          <td class="num">${managed ? "" : `<div class="btn-group" style="justify-content:flex-end;flex-wrap:nowrap">
             <button class="btn btn-ghost btn-sm" data-edit="${u.id}">${icon("edit", "sm")}Edit</button>
             <button class="btn btn-ghost btn-sm" data-pw="${u.id}">${icon("key", "sm")}Password</button>
             ${u.id === state.me.id ? "" : `<button class="btn btn-ghost btn-icon btn-sm" data-del="${u.id}" title="Delete" aria-label="Delete ${esc(u.username)}">${icon("trash", "sm")}</button>`}
-          </div></td>
+          </div>`}</td>
         </tr>`).join("");
       const find = (id) => rows.find((u) => u.id === Number(id));
       tbody.querySelectorAll("[data-edit]").forEach((b) => { b.onclick = async () => { if (await editUser(find(b.dataset.edit))) load(); }; });
@@ -166,7 +176,7 @@ export default {
         };
       });
     }
-    root.querySelector("#us-add").onclick = async () => { if (await addUser()) load(); };
+    root.querySelector("#us-add")?.addEventListener("click", async () => { if (await addUser()) load(); });
     load();
   },
 };

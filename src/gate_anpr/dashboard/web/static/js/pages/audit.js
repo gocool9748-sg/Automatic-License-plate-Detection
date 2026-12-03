@@ -11,6 +11,9 @@ const LABEL = {
   "watchlist.import": ["Watchlist import", ""], "user.add": ["User added", "info"], "user.edit": ["User changed", "info"],
   "user.delete": ["User deleted", "bad"], "user.password_reset": ["Password reset", "warn"], "user.import": ["Users imported", ""],
   "account.password": ["Changed own password", ""], "account.logout_others": ["Signed out other devices", ""],
+  "accounts.link": ["Linked account site", "info"], "accounts.unlink": ["Unlinked account site", "warn"],
+  "accounts.sync": ["Accounts synced", "info"], "accounts.sync_failed": ["Account sync problem", "bad"],
+  "sync.refused": ["Wrong sync key", "bad"], "gate.linked": ["Gate linked", "info"], "gate.forget": ["Gate forgotten", ""],
 };
 
 export default {

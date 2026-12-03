@@ -25,7 +25,9 @@ export default {
             <div><h2 style="font-size:18px">${esc(me.display_name || me.username)}</h2>
               <div class="row" style="margin-top:4px;gap:8px"><span class="muted">${esc(me.username)}</span>${roleBadge(me.role)}</div></div></div></article>
           <article class="card"><div class="card-head"><h2>${icon("key", "sm")}Change password</h2></div>
-            <div class="card-body">${state.login ? `<form class="form-grid" id="ac-pw" autocomplete="on">
+            <div class="card-body">${state.accounts && state.accounts.managed_by ? `<p class="muted" style="margin-bottom:12px">Your password is managed on the account site.
+              A change there works here within a minute.</p><a class="btn btn-primary" href="${esc(state.accounts.managed_by)}/#/account" target="_blank" rel="noopener">${icon("key", "sm")}Change it on the account site</a>`
+              : state.login ? `<form class="form-grid" id="ac-pw" autocomplete="on">
               <input type="text" name="username" value="${esc(me.username)}" autocomplete="username" hidden>
               ${pwField("current", "Current password", { autocomplete: "current-password" })}
               ${pwField("new", "New password", { meter: true })}

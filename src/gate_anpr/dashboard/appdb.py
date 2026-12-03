@@ -9,6 +9,7 @@ camera processes' file, opened read-only by the dashboard):
     corrections  plate fixes typed by an operator (keyed by the event_key)
     alert_acks   which watchlist alerts have been acknowledged, and by whom
     audit        who did what, when, from where
+    meta         account-sync status (when linked to the account site)
 """
 
 import contextlib
@@ -80,6 +81,7 @@ CREATE TABLE IF NOT EXISTS audit (
     ip TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS audit_at ON audit (at);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9._-]{2,32}$")
@@ -224,6 +226,62 @@ class AppDB:
         with self.conn() as con:
             row = con.execute("SELECT pw_hash FROM users WHERE id = ?", (user_id,)).fetchone()
         return bool(row) and security.check_password(password or "", row[0])
+
+    def replace_users(self, users, source="account site"):
+        """Make the local accounts exactly the account site's list (by user
+        name). Anyone whose password, role or active flag changed - or who is
+        no longer on the list - is signed out. Returns what changed."""
+        for u in users:
+            if not USERNAME_RE.match(str(u.get("username", ""))) or u.get("role") not in ROLES                     or not str(u.get("pw_hash", "")).startswith("pbkdf2_sha256$"):
+                raise AppError(f"invalid account in the list: {u.get('username')!r}")
+        if not any(u["role"] == "admin" and u.get("active") for u in users):
+            raise AppError("the list has no active admin")
+        out = {"added": 0, "updated": 0, "removed": 0, "signed_out": 0}
+        now = time.time()
+        with self.conn() as con:
+            local = {r[1].lower(): r for r in con.execute(
+                "SELECT id, username, display_name, role, pw_hash, active FROM users")}
+            seen = set()
+            for u in users:
+                key = u["username"].lower()
+                seen.add(key)
+                display = str(u.get("display_name") or u["username"])[:64]
+                active = 1 if u.get("active") else 0
+                row = local.get(key)
+                if row is None:
+                    con.execute(
+                        "INSERT INTO users (username, display_name, role, pw_hash, active, created_at, created_by, "
+                        "pw_changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (u["username"], display, u["role"], u["pw_hash"], active,
+                         u.get("created_at") or now, source, u.get("pw_changed_at") or now))
+                    out["added"] += 1
+                    continue
+                uid, _, old_display, old_role, old_hash, old_active = row
+                auth_changed = (old_hash, old_role, old_active) != (u["pw_hash"], u["role"], active)
+                if auth_changed or old_display != display or row[1] != u["username"]:
+                    con.execute("UPDATE users SET username = ?, display_name = ?, role = ?, pw_hash = ?, active = ?, "
+                                "pw_changed_at = COALESCE(?, pw_changed_at) WHERE id = ?",
+                                (u["username"], display, u["role"], u["pw_hash"], active, u.get("pw_changed_at"), uid))
+                    out["updated"] += 1
+                if auth_changed:
+                    out["signed_out"] += con.execute("DELETE FROM sessions WHERE user_id = ?", (uid,)).rowcount
+            for key, row in local.items():
+                if key not in seen:
+                    out["signed_out"] += con.execute("DELETE FROM sessions WHERE user_id = ?", (row[0],)).rowcount
+                    con.execute("DELETE FROM users WHERE id = ?", (row[0],))
+                    out["removed"] += 1
+        return out
+
+    # ------------------------------------------------------------------ meta (account sync status)
+
+    def get_meta(self):
+        with self.conn() as con:
+            return dict(con.execute("SELECT key, value FROM meta").fetchall())
+
+    def set_meta(self, **values):
+        with self.conn() as con:
+            for k, v in values.items():
+                con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (k, "" if v is None else str(v)))
 
     # ------------------------------------------------------------------ sessions
 

@@ -1,5 +1,6 @@
-"""Web dashboard for the gate ANPR log - open it in a browser.
+"""Gate ANPR dashboard - open it in a browser.
 
+    python dashboard.py --add-user admin     once: create the first (admin) account
     python dashboard.py                      http://localhost:8080 (this PC only)
     python dashboard.py --host 0.0.0.0       also reachable from other PCs on the network
     python dashboard.py --out outputs/test_runs/gtm_anpr_final   look at a test run

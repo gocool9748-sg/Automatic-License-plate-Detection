@@ -121,47 +121,83 @@ and end-to-end latency, and the last logged vehicle with its direction.
 * `outputs/register/<date>_anpr.csv` - final events, appended as they happen.
 * `outputs/logs/anpr_<camera>.log` - rotating log with a p50/p95 latency
   table every 30 s.
-* `outputs/status/<camera>.json` - heartbeat every 2 s (connected, fps,
-  dropped frames, reconnects, latency) for the dashboard.
+* `outputs/status/<camera>.json` + `<camera>.jpg` - heartbeat every 2 s
+  (connected, fps, dropped frames, reconnects, latency) and a 640 px still
+  of the camera view, for the dashboard.
 
 ### Dashboard
 
 ```
-python dashboard.py --add-user admin   # once: create an account (asks for the password)
+python dashboard.py --add-user admin   # once: first admin account (asks for the password)
 python dashboard.py                    # http://localhost:8080 on the lab PC
 python dashboard.py --host 0.0.0.0     # also http://<lab PC IP>:8080 from other PCs
 python dashboard.py --out outputs/test_runs/gtm_anpr_final   # look at a test run
 ```
 
-A web page that refreshes itself every 3 s: camera status (online / no video
-/ offline), the day's totals (vehicles, read, unread, entries, exits, unique
-plates, known buses), the latest vehicle with its proof photos, vehicles per
-hour and per type, and the vehicle log. The log can be searched by part of a
-plate and filtered by day, camera, direction, read / unread / known bus and
-vehicle type, and exported to CSV. Click any vehicle to see its photos and
-the plate's other sightings. "Unread" vehicles that still have a
-low-confidence guess show it as "best guess", so a search finds them.
+Code: `src/gate_anpr/dashboard/` (server, queries, accounts) and
+`src/gate_anpr/dashboard/web/` (page, no outside libraries or CDNs, so it
+keeps working without internet). Python standard library only.
 
-The dashboard opens `anpr.db` read-only, so it can be started and stopped at
-any time while `anpr.py` runs. For other PCs to reach it with
-`--host 0.0.0.0`, allow port 8080 in the Windows firewall.
+Pages:
 
-**Login.** Every page, photo, API call and CSV export needs a login. Accounts
-are in `config/dashboard_users.json` (not in git; passwords are stored only as
-salted PBKDF2 hashes):
+* **Live** - camera cards with a still of each view (refreshed every 2 s)
+  and status (live / no video / offline / stopped, fps, delay, dropped
+  frames); today's totals with "vs yesterday"; the latest vehicle with its
+  photos; the newest vehicles as they arrive; vehicles per hour and per type.
+* **Vehicle log** - search by any part of a plate; filter by date range
+  (today / yesterday / 7 / 30 days / custom), camera, direction, read /
+  unread / corrected, watchlist category and vehicle type; sort; page;
+  export to CSV. Clicking a vehicle opens a side panel: zoomable photos,
+  details, the plate's other sightings, ← / → to step through the list.
+* **Plate correction** - in the side panel anyone signed in can type the
+  right plate (e.g. read from the photo). The camera's reading is kept,
+  the change is shown as "Corrected" and logged in the audit log, and
+  search, totals, reports and CSV use the corrected plate. anpr.db is never
+  changed (corrections live in the dashboard's own database).
+* **Reports** - any period: vehicles per day (read / unread), read rate,
+  unique plates, entries / exits, busiest hour, a weekday x hour heat map,
+  vehicle types and the most frequent plates; daily totals as CSV.
+* **Watchlist** - plates as *Alert*, *Staff*, *Bus* or *VIP*, with a name
+  and a note, how often and when each was last seen. When an **Alert**
+  plate is read, every open dashboard shows a red banner with the photo
+  and beeps (can be turned off per browser) until someone presses
+  *Acknowledge*. On the first start, `config/known_plates.txt` is imported
+  as *Bus* entries.
+* **Users** (admin) - add users, change role / name, disable, reset
+  passwords, delete. The last active admin cannot be removed or demoted,
+  and nobody can change their own role.
+* **Audit log** (admin) - sign-ins, failed sign-ins, corrections, alert
+  acknowledgements, exports, watchlist and user changes, with the address.
+* **My account** - change password, theme (system / light / dark), alert
+  sound, the devices you are signed in on, "sign out other devices".
+
+Roles: **operator** (gate guards: everything above except Users, Audit log
+and changing the watchlist) and **admin**.
+
+**Accounts and security.** Everything the dashboard writes goes into its
+own database, `outputs/dashboard.db` (users, sessions, watchlist,
+corrections, alert acknowledgements, audit log); `anpr.db` is opened
+read-only. Passwords are stored as salted PBKDF2-SHA256 hashes and sessions
+by the hash of their token, in an HttpOnly, SameSite=Strict cookie. A
+sign-in lasts 12 hours and survives a dashboard restart. Requests that
+change something must be JSON with an `X-Requested-With` header from the
+same origin (blocks cross-site requests); scripts may only come from the
+dashboard itself (Content-Security-Policy). After 5 wrong passwords that
+address is blocked for 5 minutes.
 
 ```
-python dashboard.py --add-user NAME      # create, or change the password
-python dashboard.py --remove-user NAME   # also ends that user's open sessions
+python dashboard.py --add-user NAME [--role operator]   # default role: admin
+python dashboard.py --reset-password NAME               # also signs them out everywhere
+python dashboard.py --remove-user NAME
 python dashboard.py --list-users
 ```
 
-The dashboard will not start without at least one account. A login lasts
-12 hours, and restarting the dashboard logs everyone out. After 5 wrong
-passwords, that PC is blocked for 5 minutes. `--no-login` turns the login off,
-and only works together with `--host 127.0.0.1` (this PC only). The page is
-plain HTTP, so passwords cross the network unencrypted. That is acceptable
-on the college LAN, but don't expose port 8080 to the internet.
+Accounts created with the first dashboard version
+(`config/dashboard_users.json`) are imported as admins on the first start.
+The dashboard will not start without an account; `--no-login` turns
+sign-in off and only works with `--host 127.0.0.1`. The page is plain HTTP,
+so passwords cross the network unencrypted - fine on the college LAN, but
+don't expose port 8080 to the internet.
 
 ### TensorRT
 

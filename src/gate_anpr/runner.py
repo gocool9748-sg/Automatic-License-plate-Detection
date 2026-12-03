@@ -137,10 +137,26 @@ def run_camera(cfg, camera, *, video=False, realtime=True, speed=1.0, start_s=0.
     shared = {"result": None, "det_fps": 0.0}
     lock = threading.Lock()
     status_path = os.path.join(out_dir, "status", f"{name}.json")
+    preview_path = os.path.join(out_dir, "status", f"{name}.jpg")
     started = time.time()
 
-    def write_status(state="running"):
-        """Heartbeat for the dashboard (dashboard.py): outputs/status/<camera>.json."""
+    def write_preview(image):
+        """Small still of the camera view for the dashboard's camera card."""
+        import cv2
+        h, w = image.shape[:2]
+        scale = min(1.0, 640.0 / max(1, w))
+        small = cv2.resize(image, (int(w * scale), int(h * scale)),
+                           interpolation=cv2.INTER_AREA) if scale < 1.0 else image
+        ok, buf = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 70])
+        if ok:
+            tmp = preview_path + ".tmp"
+            with open(tmp, "wb") as f:
+                f.write(buf.tobytes())
+            os.replace(tmp, preview_path)
+
+    def write_status(state="running", image=None):
+        """Heartbeat for the dashboard (dashboard.py): outputs/status/<camera>.json
+        (+ <camera>.jpg, a 640 px still of the latest frame)."""
         try:
             st = source.stats()
             stages = stats.summary(recent=True)["stages"]
@@ -155,6 +171,8 @@ def run_camera(cfg, camera, *, video=False, realtime=True, speed=1.0, start_s=0.
                         log_p50_ms=round(stages["log"]["p50"], 1) if "log" in stages else None,
                         store_errors=store.errors)
             os.makedirs(os.path.dirname(status_path), exist_ok=True)
+            if image is not None:
+                write_preview(image)
             tmp = status_path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f)
@@ -167,10 +185,12 @@ def run_camera(cfg, camera, *, video=False, realtime=True, speed=1.0, start_s=0.
         last_status = 0.0
         last_t = None
         last_err = ""
+        last_image = None
         while not stop.is_set():
             if time.perf_counter() - last_status >= 2.0:
                 last_status = time.perf_counter()
-                write_status()
+                write_status(image=last_image)
+                last_image = None       # only re-encode when a new frame came in
             frame = source.read(timeout=0.5)
             if frame is None:
                 if source.finished:
@@ -178,6 +198,7 @@ def run_camera(cfg, camera, *, video=False, realtime=True, speed=1.0, start_s=0.
                 if source.live:
                     pipeline.tick()
                 continue
+            last_image = frame.image
             try:
                 result = pipeline.process(frame)
             except Exception as e:  # never die on one bad frame

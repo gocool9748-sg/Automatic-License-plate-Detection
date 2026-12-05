@@ -1,4 +1,4 @@
-# Render Blueprint for the Gate ANPR account site (admin_site/).
+# Render Blueprint for the Gate ANPR online site (admin_site/): online dashboard + accounts.
 # Render -> New -> Blueprint -> pick this repository. See admin_site/README.md.
 databases:
   - name: gate-anpr-accounts-db
@@ -27,3 +27,9 @@ services:
         generateValue: true
       - key: TRUST_PROXY
         value: "1"
+      - key: TZ                # "today" and the hours of the day in Indian time
+        value: Asia/Kolkata
+      - key: IMAGE_DAYS        # photos kept this many days (free database: 1 GB)
+        value: "5"
+      - key: EVENT_DAYS        # vehicles kept this many days
+        value: "30"

@@ -1,92 +1,87 @@
-# Gate ANPR account site (Render)
+# Gate ANPR online site (Render)
 
-A small website for admins to manage the gate dashboard's user accounts from
-anywhere: add guards, reset passwords, disable or delete accounts, see which
-gate computers are in sync, and read the audit log. Guards (operators) can
-sign in here only to change their own password.
+The gate dashboard on the internet, together with the user accounts:
 
-The gate dashboard on the lab PC **pulls** the accounts from this site every
-minute and keeps its own copy. That means:
+* **Live, Vehicle log, Reports, Watchlist**: the same pages as on the gate PC,
+  filled by the gate PC. Until a camera sends anything, Live shows
+  **"Connect a camera"** with the steps.
+* **Users, Gate sync, Audit log, My account**: manage who can sign in, see
+  which gate computers are connected and how full the free database is.
 
-* changes made here reach the gate within about a minute;
-* sign-in at the gate keeps working if this site, Render or the internet is down;
-* the lab PC never accepts connections from the internet.
+## How the data gets here
 
-The site uses only the Python standard library plus `psycopg` (Postgres).
-It reuses the dashboard's styles and pages from `src/gate_anpr/dashboard/web/static/`.
+The gate PC runs the cameras and the recognition model (`python anpr.py`).
+When the PC is linked to this site, `anpr.py` also starts an uploader
+(`src/gate_anpr/cloud.py`) that **connects out** over HTTPS with the sync key:
+
+* every new or changed vehicle (plate, details, the plate crop and a 480 px
+  vehicle photo) within a few seconds;
+* each camera's status and a still picture every 10 seconds;
+* the accounts are fetched every minute, so the gate PC's own sign-in keeps
+  working offline.
+
+Nothing on the internet connects in to the gate PC. If the internet drops,
+the uploader retries and then sends what it missed. Test runs (`--video`,
+`--webcam`, `--source`) only upload with `--upload`.
 
 ## Deploy on Render (free plan)
 
-1. **Put the code on GitHub.** On this computer:
-   `git push -u origin gate-anpr-service` (or merge the branch into `main` and push `main`).
-   `render.yaml` holds no secrets: Render generates them.
-2. On <https://dashboard.render.com>: **New → Blueprint**. Connect your GitHub
-   account, pick this repository and the branch you pushed. Render reads
-   `render.yaml` and shows two things to create:
-   * `gate-anpr-accounts-db`, a free Postgres database;
-   * `gate-anpr-accounts`, the free Python web service.
-
-   Click **Apply** (or **Deploy Blueprint**). The first build takes a few minutes.
-3. Open the web service. Its address is at the top, e.g.
-   `https://gate-anpr-accounts.onrender.com` (Render adds a suffix if the name is taken).
-4. Go to **Environment** on the web service and copy the value of **SETUP_TOKEN**.
-5. Open the site's address. It shows **Create the first admin**. Paste the setup
-   token, choose a user name and password, and press **Create admin and sign in**.
-   This page works only once, while there are no accounts.
-6. Add the other users under **Users**. Use the *Operator* role for guards.
-7. **Link the gate computer.** Copy **SYNC_KEY** from the same Environment tab.
-   On the lab PC, in the project folder, run:
+1. Push the branch to GitHub: `git push`. Render redeploys automatically
+   after every push to the branch it watches.
+2. First time only: on <https://dashboard.render.com> choose **New → Blueprint**,
+   pick this repository and the `gate-anpr-service` branch, then click
+   **Apply**. This creates `gate-anpr-accounts-db` (free Postgres) and
+   `gate-anpr-accounts` (free web service).
+3. Copy **SETUP_TOKEN** from the web service's **Environment** tab, open the
+   site, and create the first admin. Add users under **Users**.
+4. On the gate PC, link it once, then start the cameras:
 
    ```
-   python dashboard.py --link-account-server https://<your-site>.onrender.com
+   python dashboard.py --link-account-server https://gate-anpr-accounts.onrender.com
+   python anpr.py
    ```
 
-   Paste the sync key when asked. The command lists the accounts it found,
-   says which local accounts will lose access, and asks before replacing them.
-   Then restart the dashboard. **Gate sync** on the site shows the lab PC as
-   *In sync* after its first pull.
+   The first command asks for **SYNC_KEY**, which is in the same Environment
+   tab. After that, Live shows the cameras within seconds.
 
-To stop syncing, run `python dashboard.py --unlink-account-server`. The
-current accounts stay on the lab PC and can be edited there again.
+## Free plan limits
 
-## Free plan limits (read this)
-
-* **The free Postgres database expires 30 days after it is created.** Render
-  then gives a 14-day grace period, after which it **deletes the database and
-  all accounts**. To keep it, upgrade the database to a paid plan in Render
-  before then (check <https://render.com/pricing>). This setup is meant as a demo.
-* If the database is deleted or recreated, the gate notices that it is a
-  *different* database and **keeps its current accounts** (it shows "Account
-  sync problem" in the dashboard's Users page and audit log). To start over:
-  create the first admin again at `/setup`, add the users, and run
-  `--link-account-server` again on the lab PC.
-* A free web service sleeps after 15 minutes without requests, and the first
-  request then takes up to about a minute. The gate's sync every minute keeps
-  it awake. One always-on free service uses about 744 of the 750 free hours a
-  month, so don't run another free service in the same Render workspace.
+* **The database is 1 GB.** Photos are kept `IMAGE_DAYS` (5) days and
+  vehicles `EVENT_DAYS` (30) days. Gate sync shows how full it is. About
+  30 vehicles with photos use roughly 2–3 MB.
+* **The free Postgres expires 30 days after creation**, and Render deletes it
+  after a further 14 days unless you upgrade it. If that happens, the gate PC
+  keeps its accounts, and the uploader re-sends the last day to the new
+  database. Create the first admin again at `/setup`, then run
+  `--link-account-server` again on the gate PC.
+* **The service sleeps after 15 minutes with no traffic**, and the first page
+  then takes up to about a minute. While the cameras run, the uploads keep it
+  awake.
+* **Time zone.** "Today" and the hours of the day use `TZ` (Asia/Kolkata).
 
 ## Security
 
-* Passwords are stored only as salted PBKDF2-SHA256 hashes, the same format
-  the gate dashboard uses. The sync sends hashes, never passwords.
-* Sign-in cookies are HttpOnly, SameSite=Strict and Secure (HTTPS on Render).
-  Sessions last 12 hours, and HSTS and a strict Content-Security-Policy are sent.
-* After 5 wrong passwords from one address, that address is blocked for 5
-  minutes. Wrong sync keys are also limited and logged.
-* **Keep SYNC_KEY secret.** With it, anyone can download the account list (user
-  names and password hashes). If it leaks, change SYNC_KEY on Render (the
-  service restarts) and run `--link-account-server` again on the lab PC.
-* The sync key is saved on the lab PC in `config/account_sync.json`, which is
-  ignored by git.
+* Every page, photo and camera picture needs a sign-in. Passwords are
+  salted PBKDF2 hashes. Cookies are HttpOnly, SameSite=Strict and Secure,
+  with HSTS and a strict Content-Security-Policy.
+* **Roles.** Admins can manage users, the watchlist, Gate sync and the audit
+  log. Operators (guards) can watch, search, export, correct plates and
+  acknowledge alerts.
+* **SYNC_KEY lets a gate PC upload vehicles and download the account list.**
+  Keep it secret. If it leaks, change it on Render and link the gate PC
+  again. On the gate PC it is saved in `config/account_sync.json`, which git
+  ignores. `ANPR_ACCOUNT_LINK` can point to a different link file.
+* After 5 wrong passwords, that address is blocked for 5 minutes. Wrong sync
+  keys are also limited and logged.
 
 ## Run it locally
 
 ```
-pip install "psycopg[binary]"        # only needed for Postgres
+pip install "psycopg[binary]" PyYAML
 set SYNC_KEY=some-long-random-text-1234
 set SETUP_TOKEN=another-long-random-text
 python -m admin_site                 # http://127.0.0.1:8090, SQLite file accounts.db
 ```
 
 The tests (`tests/test_admin_site.py`) use SQLite. Set
-`ANPR_TEST_PG_URL=postgresql://...` to run them against Postgres too.
+`ANPR_TEST_PG_URL=postgresql://...` to also run them against Postgres.

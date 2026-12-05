@@ -10,11 +10,13 @@ import watchlist from "./pages/watchlist.js";
 import users from "./pages/users.js";
 import audit from "./pages/audit.js";
 import account from "./pages/account.js";
+import gates from "./pages/gates.js";
 
-const PAGES = { live, log, reports, watchlist, users, audit, account };
+const PAGES = { live, log, reports, watchlist, users, audit, account, gates };
 const NAV = [
   ["Monitor", [["live", "Live", "live"], ["log", "Vehicle log", "list"], ["reports", "Reports", "chart"]]],
-  ["Manage", [["watchlist", "Watchlist", "shield"], ["users", "Users", "users", true], ["audit", "Audit log", "audit", true]]],
+  ["Manage", [["watchlist", "Watchlist", "shield"], ["users", "Users", "users", true], ["gates", "Gate sync", "refresh", true, "cloud"],
+              ["audit", "Audit log", "audit", true]]],
 ];
 
 // ------------------------------------------------------------------ alert sound (no audio file needed)
@@ -47,9 +49,9 @@ function shell() {
   document.getElementById("app").innerHTML = `
     <div class="app" id="shell">
       <aside class="sidebar" id="sidebar" aria-label="Main">
-        <div class="side-brand"><span class="logo">${icon("scan")}</span><div><b>Gate ANPR</b><small>Main gate · vehicle log</small></div></div>
+        <div class="side-brand"><span class="logo">${icon("scan")}</span><div><b>Gate ANPR</b><small>${state.mode === "cloud" ? "Online dashboard" : "Main gate · vehicle log"}</small></div></div>
         ${NAV.map(([group, items]) => {
-          const visible = items.filter(([, , , adminOnly]) => !adminOnly || isAdmin());
+          const visible = items.filter(([, , , adminOnly, mode]) => (!adminOnly || isAdmin()) && (!mode || mode === state.mode));
           return visible.length ? `<div class="nav-label">${group}</div><nav class="nav">${visible.map(([id, label, ic]) =>
             `<a href="#/${id}" data-nav="${id}">${icon(ic)}<span>${label}</span>${id === "live" ? '<span class="count" id="nav-alerts" hidden></span>' : ""}</a>`).join("")}</nav>` : "";
         }).join("")}
@@ -212,6 +214,7 @@ async function boot() {
   state.login = me.login;
   state.categories = me.categories;
   state.accounts = me.accounts || null;
+  state.mode = me.mode || "local";
   try { state.options = await api("/api/options", { quiet: true }); } catch { /* filters fill in later */ }
   shell();
   if (!location.hash) history.replaceState(null, "", "#/live");

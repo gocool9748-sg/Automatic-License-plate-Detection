@@ -199,18 +199,25 @@ sign-in off and only works with `--host 127.0.0.1`. The page is plain HTTP,
 so passwords cross the network unencrypted - fine on the college LAN, but
 don't expose port 8080 to the internet.
 
-**Account site (optional).** The accounts can instead be managed on a
-separate website hosted on Render (`admin_site/`, `render.yaml`). The dashboard
-then pulls them every minute and keeps a copy, so sign-in still works offline.
-While linked, the dashboard's Users page is read-only and passwords are changed
-on the account site. A list with no admin, or from a different (reset)
-database, is refused and the last copy is kept. Setup and the free-plan limits
-are in [admin_site/README.md](../admin_site/README.md).
+**Online dashboard (optional).** The same dashboard can also run on the
+internet (`admin_site/`, hosted on Render with `render.yaml`), together with
+the user accounts. Link the gate PC once:
 
 ```
 python dashboard.py --link-account-server https://<site>.onrender.com   # asks for SYNC_KEY
 python dashboard.py --unlink-account-server
 ```
+
+After that, `python anpr.py` also uploads every vehicle (with its photos) and
+a camera picture every 10 s to the online dashboard (`src/gate_anpr/cloud.py`).
+The PC only connects out. Upload progress is kept in
+`outputs/cloud_upload.json`, so after an outage it catches up. Test runs
+upload only with `--upload`, and `--no-upload` turns uploading off. The
+accounts come from the online site every minute, with a local copy kept, so
+sign-in still works offline. While linked, the gate dashboard's Users page is
+read-only. A list with no admin, or from a different (reset) database, is
+refused and the last copy is kept. Setup and the free-plan limits are in
+[admin_site/README.md](../admin_site/README.md).
 
 ### TensorRT
 

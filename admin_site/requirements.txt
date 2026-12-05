@@ -1,2 +1,4 @@
 # The account site (Render). Everything else is the Python standard library.
 psycopg[binary]>=3.1,<4
+# The online dashboard reuses src/gate_anpr (its settings loader needs PyYAML).
+PyYAML>=6.0

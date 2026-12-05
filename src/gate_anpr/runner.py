@@ -290,7 +290,8 @@ def supervise(cfg, config_path, overrides, stop=None):
     procs = {}
 
     def start(cam):
-        cmd = [sys.executable, script, "--camera", cam["name"]]
+        # --no-upload: the supervisor runs the one uploader for all cameras.
+        cmd = [sys.executable, script, "--camera", cam["name"], "--no-upload"]
         if config_path:
             cmd += ["--config", config_path]
         for o in overrides:
@@ -367,11 +368,33 @@ def build_parser():
     p.add_argument("--out", help="output folder (default: from the config / test_runs)")
     p.add_argument("--headless", action="store_true", help="no window")
     p.add_argument("--display", action="store_true", help="force a window")
+    p.add_argument("--upload", action="store_true",
+                   help="test runs (--video / --webcam / --source): also send the results to the online "
+                        "dashboard (camera runs always do once this PC is linked)")
+    p.add_argument("--no-upload", action="store_true", help="do not send anything to the online dashboard")
     p.add_argument("--debug", action="store_true",
                    help="also write reads.jsonl / tracks.jsonl / debug_tracks/ (evaluation)")
     p.add_argument("--export-csv", metavar="FILE", help="export the event log to CSV and exit")
     p.add_argument("--day", help="with --export-csv: only this day (YYYY-MM-DD)")
     return p
+
+
+def start_upload(out, cfg, args, test_run):
+    """Send the results to the online dashboard: camera runs whenever this PC is
+    linked to it, test runs only with --upload."""
+    if args.no_upload or (test_run and not args.upload):
+        return None
+    from .cloud import start_uploader
+    return start_uploader(out, cfg, required=args.upload)
+
+
+def finish_upload(up):
+    if up is None:
+        return
+    up.stop_event.set()
+    up.join(timeout=10)
+    if not up.is_alive():
+        up.final_push()          # what is left + "stopped" camera status
 
 
 def main(argv=None):
@@ -414,9 +437,13 @@ def main(argv=None):
         setup_logging(os.path.join(out, "logs"), camera["name"])
         install_stop_handlers(stop)
         log.info("config: %s", config_path or "(defaults)")
-        summary = run_camera(cfg, camera, video=bool(args.video), realtime=not args.every_frame,
-                             speed=args.speed, start_s=args.start, duration_s=args.duration,
-                             display=display, output_dir=out, stop=stop)
+        up = start_upload(out, cfg, args, test_run=True)
+        try:
+            summary = run_camera(cfg, camera, video=bool(args.video), realtime=not args.every_frame,
+                                 speed=args.speed, start_s=args.start, duration_s=args.duration,
+                                 display=display, output_dir=out, stop=stop)
+        finally:
+            finish_upload(up)
         if args.video:
             with open(os.path.join(out, "summary.json"), "w", encoding="utf-8") as f:
                 json.dump(summary, f, indent=2)
@@ -438,9 +465,17 @@ def main(argv=None):
         setup_logging(os.path.join(out, "logs"), cams[0]["name"])
         install_stop_handlers(stop)
         log.info("config: %s", config_path or "(defaults)")
-        run_camera(cfg, cams[0], display=display, output_dir=out, stop=stop)
+        up = start_upload(out, cfg, args, test_run=False)
+        try:
+            run_camera(cfg, cams[0], display=display, output_dir=out, stop=stop)
+        finally:
+            finish_upload(up)
         return 0
 
     setup_logging(os.path.join(out, "logs"), "supervisor")
     install_stop_handlers(stop)
-    return supervise(cfg, config_path, overrides, stop)
+    up = start_upload(out, cfg, args, test_run=False)
+    try:
+        return supervise(cfg, config_path, overrides, stop)
+    finally:
+        finish_upload(up)

@@ -57,23 +57,26 @@ class HttpError(Exception):
 
 
 class Request:
-    def __init__(self, handler, method):
+    def __init__(self, handler, method, trust_proxy=False):
         self.h = handler
         self.method = method
         url = urlparse(handler.path)
         self.path = url.path
         self.query = {k: v[-1] for k, v in parse_qs(url.query).items()}
-        self.ip = handler.client_address[0]
+        # Behind a hosting proxy (Render): the client address and https come from its headers.
+        fwd = handler.headers.get("X-Forwarded-For", "") if trust_proxy else ""
+        self.ip = fwd.split(",")[0].strip() or handler.client_address[0]
+        self.https = bool(trust_proxy) and handler.headers.get("X-Forwarded-Proto", "") == "https"
         self.port = handler.server.server_address[1]
         self.user = None
         self.token = None
         self.token_hash = None
         self._body = None
 
-    def json(self):
+    def json(self, max_body=MAX_BODY):
         if self._body is None:
             length = int(self.h.headers.get("Content-Length") or 0)
-            if length > MAX_BODY:
+            if length > max_body:
                 raise HttpError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "Request too large.")
             raw = self.h.rfile.read(length) if length else b"{}"
             try:
@@ -112,8 +115,9 @@ def cookie_name(port):
     return f"{COOKIE}_{port}"
 
 
-def cookie(value, max_age, port):
-    return f"{cookie_name(port)}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Strict"
+def cookie(value, max_age, port, secure=False):
+    return (f"{cookie_name(port)}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Strict"
+            + ("; Secure" if secure else ""))
 
 
 def int_arg(value, name="id"):
@@ -131,12 +135,17 @@ def public_user(u):
 # ------------------------------------------------------------------ the application
 
 class App:
-    def __init__(self, cfg, out_dir, app_db_path, login=True, managed_by=None):
+    def __init__(self, cfg, out_dir, app_db_path, login=True, managed_by=None, *,
+                 appdb=None, data=None, mode="local", trust_proxy=False):
+        """mode "local" = on the gate PC; "cloud" = the online dashboard
+        (admin_site/), which passes its own appdb / data (Postgres)."""
         self.cfg = cfg
         self.login_required = login
         self.managed_by = managed_by     # account site URL when the accounts are synced from it
-        self.appdb = AppDB(app_db_path)
-        self.data = EventData(cfg, out_dir, app_db_path)
+        self.mode = mode
+        self.trust_proxy = trust_proxy
+        self.appdb = appdb or AppDB(app_db_path)
+        self.data = data or EventData(cfg, out_dir, app_db_path)
         self.limiter = security.FailureLimiter()
         self.routes = []
         self._register()
@@ -267,19 +276,20 @@ class App:
             token = appdb.create_session(user["id"], req.ip, req.h.headers.get("User-Agent", ""))
             appdb.audit(user["username"], "login", "", req.ip)
             return jresp({"user": public_user(user)},
-                         headers={"Set-Cookie": cookie(token, SESSION_SECONDS, req.port)})
+                         headers={"Set-Cookie": cookie(token, SESSION_SECONDS, req.port, req.https)})
 
         @r("POST", "/api/logout", public=True)
         def logout(req):
             if req.user and req.token:
                 appdb.end_session(req.token)
                 self.audit(req, "logout")
-            return jresp({"ok": True}, headers={"Set-Cookie": cookie("", 0, req.port)})
+            return jresp({"ok": True}, headers={"Set-Cookie": cookie("", 0, req.port, req.https)})
 
         @r("GET", "/api/me")
         def me(req):
             return jresp({"user": public_user(req.user), "login": self.login_required,
-                          "categories": CATEGORIES, "roles": ROLES, "accounts": self.accounts_info()})
+                          "categories": CATEGORIES, "roles": ROLES, "accounts": self.accounts_info(),
+                          "mode": self.mode})
 
         # -- data --
         @r("GET", "/api/summary")
@@ -527,7 +537,7 @@ def make_handler(app):
             name = cookie_name(self.server.server_address[1])
             return c[name].value if name in c else None
 
-        def _write(self, resp):
+        def _write(self, resp, req=None):
             body = resp.body if isinstance(resp.body, bytes) else str(resp.body).encode("utf-8")
             self.send_response(resp.status)
             self.send_header("Content-Type", resp.ctype)
@@ -536,6 +546,8 @@ def make_handler(app):
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Security-Policy", CSP)
+            if req is not None and req.https:
+                self.send_header("Strict-Transport-Security", "max-age=31536000")
             for k, v in resp.headers.items():
                 self.send_header(k, v)
             self.end_headers()
@@ -554,7 +566,7 @@ def make_handler(app):
                 raise HttpError(HTTPStatus.FORBIDDEN, "Cross-site request refused.")
 
         def _dispatch(self, method):
-            req = Request(self, method)
+            req = Request(self, method, app.trust_proxy)
             try:
                 if method in ("POST", "PUT", "DELETE"):
                     self._check_unsafe()
@@ -581,7 +593,7 @@ def make_handler(app):
                 elif length:
                     self.close_connection = True
             try:
-                self._write(resp)
+                self._write(resp, req)
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
@@ -740,7 +752,7 @@ def link_account_server(appdb, url, gate_name=None, yes=False, key=None):
                    sync_users=len(payload["users"]))
     appdb.audit("", "accounts.link", f"{url} as {gate_name}: " + ", ".join(f"{k} {v}" for k, v in changes.items() if v))
     print(f"Linked as '{gate_name}'. Accounts now come from {url} (checked every minute).")
-    print("Restart the dashboard if it is running. The sync key is saved in config/account_sync.json - keep it private.")
+    print(f"Restart the dashboard if it is running. The sync key is saved in {sync.link_file()} - keep it private.")
     return 0
 
 

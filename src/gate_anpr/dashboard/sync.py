@@ -33,12 +33,17 @@ INTERVAL = 60.0
 USER_AGENT = "gate-anpr-dashboard/2"
 
 
+def link_file():
+    """config/account_sync.json, or ANPR_ACCOUNT_LINK (another link file, e.g. for a test site)."""
+    return os.environ.get("ANPR_ACCOUNT_LINK") or LINK_FILE
+
+
 class SyncError(Exception):
     pass
 
 
 def load_link(path=None):
-    path = path or LINK_FILE
+    path = path or link_file()
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
@@ -48,7 +53,7 @@ def load_link(path=None):
 
 
 def save_link(data, path=None):
-    path = path or LINK_FILE
+    path = path or link_file()
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -57,7 +62,7 @@ def save_link(data, path=None):
 
 
 def remove_link(path=None):
-    path = path or LINK_FILE
+    path = path or link_file()
     try:
         os.remove(path)
         return True

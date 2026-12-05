@@ -1,6 +1,7 @@
-"""Account site (admin_site/) and the gate dashboard's account sync
-(src/gate_anpr/dashboard/sync.py): setup, sign-in, roles, the sync API, and
-the safeguards that keep the gate's accounts when the site's database is reset.
+"""Online site (admin_site/) and the gate PC's links to it: setup, sign-in,
+roles, the account sync (src/gate_anpr/dashboard/sync.py) with its safeguards,
+uploads of vehicles / photos / camera pictures (src/gate_anpr/cloud.py) and
+the online dashboard's queries on top of them.
 
 Postgres: set ANPR_TEST_PG_URL=postgresql://... to also run the database
 tests against Postgres (as on Render); otherwise SQLite is used."""
@@ -42,7 +43,8 @@ def site_db(request, tmp_path):
     url = os.environ["ANPR_TEST_PG_URL"]
     import psycopg
     with psycopg.connect(url) as con:                    # fresh tables for every test
-        for t in ("users", "sessions", "audit", "gates", "meta"):
+        for t in ("users", "sessions", "audit", "gates", "meta", "events", "images", "cameras",
+                  "watchlist", "corrections", "alert_acks"):
             con.execute(f"DROP TABLE IF EXISTS {t}")
     return AccountDB(url)
 
@@ -265,3 +267,153 @@ def test_linked_dashboard_is_read_only_for_accounts(tmp_path, gate):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# ------------------------------------------------------------------ online dashboard: uploads + queries
+
+import base64  # noqa: E402
+import time  # noqa: E402
+
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
+
+from gate_anpr import cloud  # noqa: E402
+from gate_anpr.store import EventStore  # noqa: E402
+from gate_anpr.config import DEFAULTS as GATE_DEFAULTS  # noqa: E402
+
+
+def jpeg(w=64, h=32, value=128):
+    ok, buf = cv2.imencode(".jpg", np.full((h, w, 3), value, np.uint8))
+    return buf.tobytes()
+
+
+def b64(data):
+    return base64.b64encode(data).decode("ascii")
+
+
+def ingest(site, path, payload, key=SYNC_KEY, gate="lab-pc"):
+    return site("POST", path, payload, headers={"Authorization": f"Bearer {key}", "X-Gate-Name": gate})
+
+
+def signed_in_admin(site):
+    site.db.create_user("admin", "admin-pass-1", "admin")
+    return cookie_of(site("POST", "/api/login", {"username": "admin", "password": "admin-pass-1"})[1])
+
+
+def test_online_dashboard_starts_empty_with_no_cameras(site):
+    admin = signed_in_admin(site)
+    assert json.loads(site("GET", "/api/me", cookie=admin)[2])["mode"] == "cloud"
+    assert json.loads(site("GET", "/api/cameras", cookie=admin)[2])["cameras"] == []
+    s = json.loads(site("GET", "/api/summary", cookie=admin)[2])
+    assert s["total"] == 0 and s["last_day"] is None
+    assert json.loads(site("GET", "/api/events", cookie=admin)[2])["total"] == 0
+
+
+def test_uploads_show_up_in_the_online_dashboard(site):
+    admin = signed_in_admin(site)
+    now = time.time()
+    ev = {"event_key": "k1", "camera": "gate_in", "cameras": "gate_in", "status": "provisional", "plate": "TN48BK2113",
+          "confidence": 91.0, "support": 3, "reads": 4, "vehicle_type": "CAR", "direction": "entry",
+          "first_seen": now - 5, "last_seen": now - 3, "time_local": time.strftime("%Y-%m-%d %H:%M:%S"),
+          "images": {"crop": b64(jpeg()), "snapshot": b64(jpeg(160, 120))}}
+    assert ingest(site, "/api/ingest/events", {"events": [ev]}, key="wrong" * 5)[0] == 401
+    status, _, body = ingest(site, "/api/ingest/events", {"events": [ev]})
+    assert status == 200 and json.loads(body)["stored"] == 1
+    # the final update for the same vehicle, without photos: one row, photos kept
+    final = {k: v for k, v in ev.items() if k != "images"}
+    final.update(status="final", support=4)
+    ingest(site, "/api/ingest/events", {"events": [final]})
+    rows = json.loads(site("GET", "/api/events", cookie=admin)[2])["rows"]
+    assert len(rows) == 1 and rows[0]["status"] == "final" and rows[0]["crop_path"] == "img/k1/crop"
+    assert site("GET", "/media/img/k1/crop", cookie=admin)[2] == base64.b64decode(ev["images"]["crop"])
+    assert site("GET", "/media/img/k1/crop")[0] == 401                          # photos need a login
+    assert json.loads(site("GET", "/api/summary", cookie=admin)[2])["read"] == 1
+    # not JPEG / too many: refused
+    bad = dict(ev, event_key="k2", images={"crop": b64(b"GIF89a....")})
+    assert ingest(site, "/api/ingest/events", {"events": [bad]})[0] == 400
+    # camera status + still
+    status, _, _ = ingest(site, "/api/ingest/cameras", {"cameras": [
+        {"camera": "gate_in", "status": {"state": "running", "connected": True, "fps": 24.5}, "preview": b64(jpeg(320, 180))}]})
+    assert status == 200
+    cams = json.loads(site("GET", "/api/cameras", cookie=admin)[2])["cameras"]
+    assert cams[0]["health"] == "online" and cams[0]["preview"] == "cam/gate_in" and cams[0]["gate"] == "lab-pc"
+    assert site("GET", "/media/cam/gate_in", cookie=admin)[2].startswith(b"\xff\xd8")
+    with site.db.conn() as c:                                                   # gate went quiet
+        c.execute("UPDATE cameras SET received_at = ?", (time.time() - 120,))
+    assert json.loads(site("GET", "/api/cameras", cookie=admin)[2])["cameras"][0]["health"] == "offline"
+    gates = json.loads(site("GET", "/api/gates", cookie=admin)[2])
+    assert gates["events"] == 1 and gates["images"] == 2 and gates["db_bytes"] > 0
+
+
+def test_watchlist_alert_and_correction_online(site):
+    admin = signed_in_admin(site)
+    now = time.time()
+    ingest(site, "/api/ingest/events", {"events": [
+        {"event_key": "a1", "camera": "gate_in", "status": "final", "plate": "TN61AE6777", "first_seen": now, "last_seen": now},
+        {"event_key": "a2", "camera": "gate_in", "status": "unread", "plate": "", "first_seen": now + 1, "last_seen": now + 1}]})
+    assert site("POST", "/api/watchlist", {"plate": "TN61AE6777", "category": "alert", "label": "Stolen"}, admin)[0] == 201
+    alerts = json.loads(site("GET", "/api/alerts", cookie=admin)[2])
+    assert [a["eplate"] for a in alerts["open"]] == ["TN61AE6777"]
+    assert site("POST", f"/api/alerts/{alerts['open'][0]['id']}/ack", None, admin)[0] == 200
+    assert json.loads(site("GET", "/api/alerts", cookie=admin)[2])["open"] == []
+    unread = json.loads(site("GET", "/api/events?status=unread", cookie=admin)[2])["rows"][0]
+    status, _, body = site("POST", f"/api/event/{unread['id']}/correct", {"plate": "tn48 bk 2113"}, admin)
+    assert status == 200 and json.loads(body)["event"]["eplate"] == "TN48BK2113"
+    assert json.loads(site("GET", "/api/summary", cookie=admin)[2])["corrected"] == 1
+    text = site("GET", "/api/export.csv", cookie=admin)[2].decode("utf-8-sig")
+    assert "TN48BK2113" in text and "TN61AE6777" in text
+
+
+def test_old_photos_are_pruned(site_db):
+    old = time.time() - 10 * 86400
+    site_db.ingest_events("lab", [{"event_key": "old", "camera": "c", "status": "final", "plate": "TN01AB1234",
+                                   "first_seen": old, "images": {"crop": jpeg()}},
+                                  {"event_key": "new", "camera": "c", "status": "final", "plate": "TN01AB1235",
+                                   "first_seen": time.time(), "images": {"crop": jpeg()}}])
+    with site_db.conn() as c:
+        c.execute("UPDATE images SET created_at = ? WHERE event_key = 'old'", (old,))
+    assert site_db.prune(image_days=5, event_days=30) == (1, 0)
+    assert site_db.image("old", "crop") is None and site_db.image("new", "crop")
+    assert site_db.prune(image_days=5, event_days=7) == (0, 1)
+    assert site_db.counts()["events"] == 1
+
+
+def test_gate_uploader_end_to_end(site, tmp_path):
+    """The real EventStore writes anpr.db + photos; the uploader sends them."""
+    out = tmp_path / "gate_out"
+    store = EventStore(str(out / "anpr.db"), output_dir=str(out), events_cfg=dict(GATE_DEFAULTS["events"]),
+                       camera="gate_in", evidence=True, csv_mirror=False)
+    img = np.full((200, 300, 3), 90, np.uint8)
+    now = time.time()
+    store.final("v1", dict(track_id=1, plate="TN48BK2113", confidence=93.0, support=4, reads=5, vehicle_type="CAR",
+                           direction="entry", first_seen=now - 4, last_seen=now - 2),
+                images={"crop": img[:40, :120], "snapshot": cv2.resize(img, (1280, 720)), "quality": 0.8})
+    store.close()
+    (out / "status").mkdir()
+    (out / "status" / "gate_in.json").write_text(json.dumps({"camera": "gate_in", "state": "running",
+                                                            "updated": time.time(), "connected": True}))
+    (out / "status" / "gate_in.jpg").write_bytes(jpeg(640, 360))
+    link = {"url": site.base, "key": SYNC_KEY, "gate_name": "lab-pc"}
+    up = cloud.CloudUploader(str(out), link)
+    up.push_cameras()
+    assert up.push_events() == 1
+    assert up.push_events() == 0                                               # nothing new
+    rows = site.db.export_users()                                              # (accounts untouched)
+    assert rows == []
+    with site.db.conn() as c:
+        ev = c.one("SELECT plate, status, crop_path, snapshot_path FROM events WHERE event_key = 'v1'")
+    assert ev == ("TN48BK2113", "final", "img/v1/crop", "img/v1/snapshot")
+    snap = cv2.imdecode(np.frombuffer(site.db.image("v1", "snapshot"), np.uint8), cv2.IMREAD_COLOR)
+    assert snap.shape[1] == cloud.SNAPSHOT_WIDTH                                # smaller for the free database
+    assert site.db.preview("gate_in")
+    # progress survives a restart: a new uploader sends nothing again
+    assert cloud.CloudUploader(str(out), link).push_events() == 0
+    # the online database was recreated: the uploader starts over
+    with site.db.conn() as c:
+        c.execute("UPDATE meta SET value = 'fresh' WHERE key = 'instance_id'")
+        c.execute("DELETE FROM events")
+    up2 = cloud.CloudUploader(str(out), link)
+    with pytest.raises(cloud.UploadError, match="new online database"):
+        up2.push_cameras()          # the camera update every 10 s notices the new database
+    assert up2.push_events() == 1
+    assert site.db.counts()["events"] == 1

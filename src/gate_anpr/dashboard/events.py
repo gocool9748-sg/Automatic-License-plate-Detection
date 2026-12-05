@@ -1,8 +1,12 @@
-"""Queries over the camera event log (anpr.db, opened read-only).
+"""Queries over the camera event log.
 
-The dashboard's own database is ATTACHed read-only as `app`, so every query
-sees the operator corrections (the plate shown is the corrected one) and the
-watchlist category of each plate.
+On the gate PC: anpr.db opened read-only, with the dashboard's own database
+ATTACHed read-only as `app`, so every query sees the operator corrections (the
+plate shown is the corrected one) and the watchlist category of each plate.
+
+The online dashboard (admin_site/) reuses these queries on Postgres: it
+subclasses EventData with another db() and APP = "" (all tables in one
+database). Keep the SQL portable: '?' placeholders, quoted "user" / "at".
 """
 
 import csv
@@ -44,8 +48,9 @@ def today():
     return time.strftime("%Y-%m-%d")
 
 
-def _ev_sql(time_where="1=1"):
-    """The events + corrections + watchlist view, restricted by time_where on e."""
+def _ev_sql(time_where="1=1", app="app."):
+    """The events + corrections + watchlist view, restricted by time_where on e.
+    app = prefix of the dashboard's own tables ("app." when ATTACHed)."""
     return f"""
     WITH ev AS (
         SELECT {', '.join('e.' + f for f in BASE_FIELDS)},
@@ -53,19 +58,24 @@ def _ev_sql(time_where="1=1"):
                CASE WHEN c.plate IS NOT NULL THEN 1
                     WHEN e.status != 'unread' AND COALESCE(e.plate, '') != '' THEN 1
                     ELSE 0 END AS is_read,
-               c.user AS corrected_by, c.at AS corrected_at, c.note AS correction_note
-        FROM events e LEFT JOIN app.corrections c ON c.event_key = e.event_key
+               c."user" AS corrected_by, c."at" AS corrected_at, c.note AS correction_note
+        FROM events e LEFT JOIN {app}corrections c ON c.event_key = e.event_key
         WHERE {time_where}
     ), evw AS (
         SELECT ev.*, w.category AS watch_category, w.label AS watch_label,
-               a.user AS acked_by, a.at AS acked_at
+               a."user" AS acked_by, a."at" AS acked_at
         FROM ev
-        LEFT JOIN app.watchlist w ON w.plate = ev.eplate AND w.active = 1 AND ev.is_read = 1
-        LEFT JOIN app.alert_acks a ON a.event_key = ev.event_key
+        LEFT JOIN {app}watchlist w ON w.plate = ev.eplate AND w.active = 1 AND ev.is_read = 1
+        LEFT JOIN {app}alert_acks a ON a.event_key = ev.event_key
     )"""
 
 
 class EventData:
+    APP = "app."        # where corrections / watchlist / alert_acks live
+
+    def _ev(self, time_where="1=1"):
+        return _ev_sql(time_where, self.APP)
+
     def __init__(self, cfg, out_dir, app_db_path):
         self.cfg = cfg
         self.out_dir = os.path.abspath(out_dir)
@@ -143,7 +153,8 @@ class EventData:
         return " AND ".join(tw), targs, " AND ".join(w), args
 
     ORDER = {"new": "first_seen DESC, id DESC", "old": "first_seen ASC, id ASC",
-             "conf": "confidence DESC, first_seen DESC", "lowconf": "is_read DESC, confidence ASC, first_seen DESC"}
+             "conf": "confidence DESC NULLS LAST, first_seen DESC",
+             "lowconf": "is_read DESC, confidence ASC NULLS LAST, first_seen DESC"}
 
     # ------------------------------------------------------------------ queries
 
@@ -156,7 +167,7 @@ class EventData:
             return {"total": 0, "rows": [], "latest_id": 0}
         try:
             tw, targs, w, args = self._filters(q)
-            base = _ev_sql(tw)
+            base = self._ev(tw)
             total = con.execute(f"{base} SELECT COUNT(*) FROM evw WHERE {w}", targs + args).fetchone()[0]
             rows = self._rows(con.execute(
                 f"{base} SELECT {', '.join(FIELDS)} FROM evw WHERE {w} ORDER BY {order} LIMIT ? OFFSET ?",
@@ -171,7 +182,7 @@ class EventData:
         if con is None:
             return None
         try:
-            base = _ev_sql("1=1")
+            base = self._ev("1=1")
             rows = self._rows(con.execute(f"{base} SELECT {', '.join(FIELDS)} FROM evw WHERE id = ?", (row_id,)))
             if not rows:
                 return None
@@ -207,7 +218,7 @@ class EventData:
             con.close()
 
     def _count_window(self, con, start, end):
-        base = _ev_sql("e.first_seen >= ? AND e.first_seen < ?")
+        base = self._ev("e.first_seen >= ? AND e.first_seen < ?")
         return con.execute(f"{base} SELECT COUNT(*), COALESCE(SUM(is_read), 0) FROM evw",
                            (start, end)).fetchone()
 
@@ -224,7 +235,7 @@ class EventData:
         if con is None:
             return out
         try:
-            base = _ev_sql("e.first_seen >= ? AND e.first_seen < ?")
+            base = self._ev("e.first_seen >= ? AND e.first_seen < ?")
             rows = con.execute(
                 f"{base} SELECT first_seen, is_read, eplate, direction, vehicle_type, watch_category, "
                 "corrected_by, camera FROM evw", (start, end)).fetchall()
@@ -284,7 +295,7 @@ class EventData:
         con = self.db()
         if con is not None:
             try:
-                base = _ev_sql("e.first_seen >= ? AND e.first_seen < ?")
+                base = self._ev("e.first_seen >= ? AND e.first_seen < ?")
                 rows = con.execute(
                     f"{base} SELECT first_seen, is_read, eplate, direction, vehicle_type, watch_category, "
                     "watch_label, corrected_by FROM evw", (start, end)).fetchall()
@@ -331,7 +342,7 @@ class EventData:
             return {"open": [], "recent": []}
         since = time.time() - float(q.get("hours") or 24) * 3600
         try:
-            base = _ev_sql("e.first_seen >= ?")
+            base = self._ev("e.first_seen >= ?")
             rows = self._rows(con.execute(
                 f"{base} SELECT {', '.join(FIELDS)} FROM evw WHERE watch_category = 'alert' "
                 "ORDER BY first_seen DESC LIMIT 100", (since,)))
@@ -355,7 +366,7 @@ class EventData:
         if con is not None:
             try:
                 tw, targs, where, args = self._filters(q)
-                for row in con.execute(f"{_ev_sql(tw)} SELECT {', '.join(cols)} FROM evw WHERE {where} "
+                for row in con.execute(f"{self._ev(tw)} SELECT {', '.join(cols)} FROM evw WHERE {where} "
                                        "ORDER BY first_seen", targs + args):
                     row = list(row)
                     if not row[7]:          # unread: no plate in the plate column
@@ -378,7 +389,7 @@ class EventData:
             for i in range(0, len(plates), 500):
                 chunk = plates[i:i + 500]
                 for plate, n, last in con.execute(
-                        f"{_ev_sql()} SELECT eplate, COUNT(*), MAX(first_seen) FROM evw WHERE is_read = 1 "
+                        f"{self._ev()} SELECT eplate, COUNT(*), MAX(first_seen) FROM evw WHERE is_read = 1 "
                         f"AND eplate IN ({', '.join('?' * len(chunk))}) GROUP BY eplate", chunk):
                     out[plate] = (n, last)
         finally:

@@ -1,9 +1,27 @@
 // Live: camera views, today's totals, the newest vehicles, traffic per hour.
 
-import { ago, api, cap, esc, fmt, media, niceDay, on, pct, timeOf, today } from "../core.js";
+import { ago, api, cap, esc, fmt, isAdmin, media, niceDay, on, pct, state, timeOf, today } from "../core.js";
 import { hbars, stackedBars } from "../charts.js";
 import { dirHtml, emptyState, errorState, icon, imgHtml, plateHtml, skeletonBlock, wireImages } from "../ui.js";
 import { openVehicle } from "../vehicle.js";
+import { connectSteps } from "./gates.js";
+
+function connectCamera() {
+  const online = state.mode === "cloud";
+  const how = online
+    ? (isAdmin() ? connectSteps()
+                 : `<p class="muted">Ask an admin to connect the gate computer. Vehicles and the live picture appear here as soon as the cameras start.</p>`)
+    : `<p class="muted">Turn the cameras on in <code>config/anpr.yaml</code> and start <code>python anpr.py</code>. They appear here within a few seconds.</p>`;
+  return `<div class="card cam-connect fade-in" style="grid-column:1/-1">
+    <div class="cam-connect-view"><div class="cam-connect-icon">${icon("camera", "lg")}</div>
+      <b>Connect a camera</b><span>Waiting for the gate camera…</span><span class="dot warn pulse" aria-hidden="true"></span></div>
+    <div class="cam-connect-body">
+      <h2 style="font-size:17px">No camera is sending to this dashboard yet</h2>
+      <p class="muted" style="margin:4px 0 14px">When the gate camera runs, the recognition model reads every vehicle and its plate,
+        and the vehicles, photos and a live picture show up here automatically.</p>
+      ${how}
+    </div></div>`;
+}
 
 const HEALTH = {
   online: ["online", "LIVE"], "no video": ["novideo", "NO VIDEO"], offline: ["offline", "OFFLINE"], stopped: ["stopped", "STOPPED"],
@@ -70,8 +88,7 @@ export default {
     function renderCams(list) {
       const el = $("#lv-cams");
       if (!list.length) {
-        el.innerHTML = `<div class="card" style="grid-column:1/-1">${emptyState("No cameras running",
-          "Turn the cameras on in <code>config/anpr.yaml</code> and start <code>python anpr.py</code>. They appear here within a few seconds.", "camera")}</div>`;
+        if (el.dataset.names !== "") { el.innerHTML = connectCamera(); el.dataset.names = ""; }
         return;
       }
       if (el.dataset.names !== list.map((c) => c.camera).join("|")) {

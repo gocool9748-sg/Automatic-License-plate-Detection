@@ -417,3 +417,75 @@ def test_gate_uploader_end_to_end(site, tmp_path):
         up2.push_cameras()          # the camera update every 10 s notices the new database
     assert up2.push_events() == 1
     assert site.db.counts()["events"] == 1
+
+
+# ------------------------------------------------------------------ two sites, one database
+
+@pytest.fixture
+def two_sites(site_db):
+    """The accounts site and the monitoring site on the same database (as on Render)."""
+    servers, calls = [], {}
+    for role in ("accounts", "monitor"):
+        s = AccountSite(site_db, sync_key=SYNC_KEY, setup_token=SETUP_TOKEN, site=role,
+                        accounts_url="https://acc.example", monitor_url="https://mon.example")
+        srv = Server(("127.0.0.1", 0), make_handler(s))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        servers.append(srv)
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **k):
+                return None
+        opener = urllib.request.build_opener(NoRedirect)
+
+        def call(method, path, body=None, cookie=None, headers=None, _base=base, _op=opener):
+            data = json.dumps(body).encode() if body is not None else None
+            r = urllib.request.Request(_base + path, data=data, method=method)
+            r.add_header("Content-Type", "application/json")
+            r.add_header("X-Requested-With", "anpr")
+            if cookie:
+                r.add_header("Cookie", cookie)
+            for k, v in (headers or {}).items():
+                r.add_header(k, v)
+            try:
+                with _op.open(r) as resp:
+                    return resp.status, resp.headers, resp.read()
+            except urllib.error.HTTPError as e:
+                return e.code, e.headers, e.read()
+        calls[role] = call
+    yield calls["accounts"], calls["monitor"]
+    for srv in servers:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_user_made_on_accounts_site_signs_in_on_monitoring_site(two_sites, site_db):
+    acc, mon = two_sites
+    # empty database: the monitoring site sends people to the accounts site's setup
+    assert mon("GET", "/")[1]["Location"] == "https://acc.example/setup"
+    assert acc("GET", "/")[1]["Location"] == "/setup"
+    assert mon("GET", "/setup")[0] == 404                              # setup only on the accounts site
+    status, headers, _ = acc("POST", "/api/setup", {"token": SETUP_TOKEN, "username": "admin07", "password": "admin-pass-1"})
+    admin = cookie_of(headers)
+    assert acc("POST", "/api/users", {"username": "hod", "password": "hod-pass-123", "role": "operator",
+                                      "display_name": "Head of Department"}, admin)[0] == 201
+    # the new user signs in on the monitoring site straight away
+    status, headers, _ = mon("POST", "/api/login", {"username": "hod", "password": "hod-pass-123"})
+    assert status == 200
+    hod = cookie_of(headers)
+    me = json.loads(mon("GET", "/api/me", cookie=hod)[2])
+    assert me["site"] == "monitor" and me["links"]["accounts"] == "https://acc.example"
+    assert mon("GET", "/api/summary", cookie=hod)[0] == 200
+    assert mon("GET", "/api/users", cookie=hod)[0] == 404                # no user management here
+    # the accounts site has no cameras / vehicles / uploads
+    assert acc("GET", "/api/events", cookie=admin)[0] == 404
+    assert acc("POST", "/api/ingest/cameras", {"cameras": []}, headers={"Authorization": f"Bearer {SYNC_KEY}"})[0] == 404
+    assert mon("POST", "/api/ingest/cameras", {"cameras": []}, headers={"Authorization": f"Bearer {SYNC_KEY}"})[0] == 200
+    # the accounts site shows every sign-in, and where it happened
+    rows = json.loads(acc("GET", "/api/audit?action=login", cookie=admin)[2])["rows"]
+    assert any(r["user"] == "hod" and r["detail"] == "monitoring site" for r in rows)
+    assert json.loads(acc("GET", "/api/site")[2])["site"] == "accounts"
+    # a user disabled on the accounts site is signed out of the monitoring site
+    hod_id = next(u["id"] for u in site_db.users() if u["username"] == "hod")
+    assert acc("PUT", f"/api/users/{hod_id}", {"active": False}, admin)[0] == 200
+    assert mon("GET", "/api/me", cookie=hod)[0] == 401

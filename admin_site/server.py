@@ -111,9 +111,30 @@ def _b64(value):
     return data
 
 
+SITES = ("all", "accounts", "monitor")
+
+# What each kind of site does NOT serve (path prefixes). Both share one database,
+# so a user added on the accounts site signs in on the monitoring site at once.
+BLOCKED = {
+    "accounts": ("/api/summary", "/api/events", "/api/event/", "/api/cameras", "/api/alerts", "/api/options",
+                 "/api/report", "/api/export.csv", "/api/watchlist", "/api/ingest/", "/api/sync/", "/api/gates",
+                 "/media/"),
+    "monitor": ("/api/users", "/api/audit", "/setup", "/api/setup", "/site/"),
+    "all": (),
+}
+
+
 class CloudSite(App):
-    def __init__(self, db, *, sync_key="", setup_token="", trust_proxy=False, image_days=5, event_days=30):
+    def __init__(self, db, *, sync_key="", setup_token="", trust_proxy=False, image_days=5, event_days=30,
+                 site="all", accounts_url="", monitor_url=""):
+        """site: "accounts" (users, sign-in history), "monitor" (cameras, vehicles;
+        the gate PC talks to this one) or "all" (both on one site)."""
+        if site not in SITES:
+            raise ValueError(f"SITE must be one of {SITES}")
         self.db = db
+        self.site = site
+        self.links = {"accounts": accounts_url.rstrip("/"), "monitor": monitor_url.rstrip("/")}
+        db.site_label = {"accounts": "accounts site", "monitor": "monitoring site"}.get(site, "")
         self.sync_key = sync_key
         self.setup_token = setup_token
         self.image_days = image_days
@@ -125,8 +146,14 @@ class CloudSite(App):
         self._register_cloud()
 
     def handle(self, req):
-        # A fresh database has no accounts yet: send everyone to the setup page.
+        if req.path.startswith(BLOCKED[self.site]):
+            other = self.links["monitor" if self.site == "accounts" else "accounts"]
+            what = "the monitoring site" if self.site == "accounts" else "the accounts site"
+            raise HttpError(HTTPStatus.NOT_FOUND, f"Not on this site - that is on {what}" + (f": {other}" if other else "."))
+        # A fresh database has no accounts yet: the first admin is made on the accounts site.
         if req.method == "GET" and req.path in ("/", "/login") and not self.db.has_users():
+            if self.site == "monitor":
+                return redirect(self.links["accounts"] + "/setup" if self.links["accounts"] else "/login")
             return redirect("/setup")
         return super().handle(req)
 
@@ -178,6 +205,10 @@ class CloudSite(App):
         @r("GET", "/site/(.+)", public=True)
         def site_static(req, rel):
             return self.file(os.path.join(SITE_DIR, unquote(rel)), SITE_DIR)
+
+        @r("GET", "/api/site", public=True)
+        def site_info(req):
+            return jresp({"site": self.site, "links": self.links})
 
         @r("GET", "/healthz", public=True)
         def healthz(req):
@@ -295,13 +326,15 @@ def main():
     site = CloudSite(db, sync_key=os.environ.get("SYNC_KEY", ""), setup_token=os.environ.get("SETUP_TOKEN", ""),
                      trust_proxy=os.environ.get("TRUST_PROXY") == "1",
                      image_days=float(os.environ.get("IMAGE_DAYS", "5")),
-                     event_days=float(os.environ.get("EVENT_DAYS", "30")))
+                     event_days=float(os.environ.get("EVENT_DAYS", "30")),
+                     site=os.environ.get("SITE", "all"),
+                     accounts_url=os.environ.get("ACCOUNTS_URL", ""), monitor_url=os.environ.get("MONITOR_URL", ""))
     port = int(os.environ.get("PORT", "8090"))
     host = os.environ.get("HOST") or ("0.0.0.0" if "PORT" in os.environ else "127.0.0.1")
     server = Server((host, port), make_handler(site))
-    log.info("online site on http://%s:%d  (database: %s, time zone %s)", host, port,
+    log.info("online %s site on http://%s:%d  (database: %s, time zone %s)", site.site, host, port,
              "postgres" if db.pg else url, time.strftime("%Z"))
-    if len(site.sync_key) < 16:
+    if len(site.sync_key) < 16 and site.site != "accounts":
         log.warning("SYNC_KEY is not set (or shorter than 16 characters): gates cannot connect.")
     if not db.has_users():
         log.warning("No accounts yet: open /setup and use SETUP_TOKEN to create the first admin.")

@@ -200,11 +200,13 @@ so passwords cross the network unencrypted - fine on the college LAN, but
 don't expose port 8080 to the internet.
 
 **Online dashboard (optional).** The same dashboard can also run on the
-internet (`admin_site/`, hosted on Render with `render.yaml`), together with
-the user accounts. Link the gate PC once:
+internet (`admin_site/`, hosted on Render with `render.yaml`), as two sites
+that share one database: an **accounts** site (admins manage users and see
+every sign-in) and a **monitoring** site (cameras, vehicles, reports). Link
+the gate PC to the monitoring site once:
 
 ```
-python dashboard.py --link-account-server https://<site>.onrender.com   # asks for SYNC_KEY
+python dashboard.py --link-account-server https://gate-anpr-monitor.onrender.com   # asks for SYNC_KEY
 python dashboard.py --unlink-account-server
 ```
 

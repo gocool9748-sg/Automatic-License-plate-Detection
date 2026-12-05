@@ -289,7 +289,8 @@ class App:
         def me(req):
             return jresp({"user": public_user(req.user), "login": self.login_required,
                           "categories": CATEGORIES, "roles": ROLES, "accounts": self.accounts_info(),
-                          "mode": self.mode})
+                          "mode": self.mode, "site": getattr(self, "site", "all"),
+                          "links": getattr(self, "links", {})})
 
         # -- data --
         @r("GET", "/api/summary")

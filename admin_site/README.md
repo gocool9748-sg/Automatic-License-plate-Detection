@@ -1,12 +1,20 @@
-# Gate ANPR online site (Render)
+# Gate ANPR online sites (Render)
 
-The gate dashboard on the internet, together with the user accounts:
+Two websites that share **one database**:
 
-* **Live, Vehicle log, Reports, Watchlist**: the same pages as on the gate PC,
-  filled by the gate PC. Until a camera sends anything, Live shows
-  **"Connect a camera"** with the steps.
-* **Users, Gate sync, Audit log, My account**: manage who can sign in, see
-  which gate computers are connected and how full the free database is.
+| Site | Address | For |
+|---|---|---|
+| **Accounts** | `https://gate-anpr-accounts.onrender.com` | Admins: add users, reset passwords, disable accounts, and see every sign-in on both sites (Audit log). |
+| **Monitoring** | `https://gate-anpr-monitor.onrender.com` | Everyone: Live camera, Vehicle log with plate photos, Reports, Watchlist, Gate sync (admins). |
+
+A user created on the accounts site can sign in to the monitoring site right
+away with the same user name and password. Disabling a user or resetting
+their password signs them out of both sites. Both sites run the same code
+(`python -m admin_site`); the `SITE` setting (`accounts` / `monitor`) decides
+which pages each one serves. `SITE=all` puts everything on one site.
+
+Until a camera sends anything, the monitoring site's Live page shows
+**"Connect a camera"** with the steps.
 
 ## How the data gets here
 
@@ -30,19 +38,24 @@ the uploader retries and then sends what it missed. Test runs (`--video`,
    after every push to the branch it watches.
 2. First time only: on <https://dashboard.render.com> choose **New → Blueprint**,
    pick this repository and the `gate-anpr-service` branch, then click
-   **Apply**. This creates `gate-anpr-accounts-db` (free Postgres) and
-   `gate-anpr-accounts` (free web service).
-3. Copy **SETUP_TOKEN** from the web service's **Environment** tab, open the
-   site, and create the first admin. Add users under **Users**.
-4. On the gate PC, link it once, then start the cameras:
+   **Apply**. This creates `gate-anpr-accounts-db` (free Postgres) and the
+   free web services `gate-anpr-accounts` and `gate-anpr-monitor`. If the
+   Blueprint already exists, open it and press **Manual sync** so Render adds
+   the monitoring site. If Render gives a site a different address, update
+   `MONITOR_URL` / `ACCOUNTS_URL` in the other site's Environment tab.
+3. Copy **SETUP_TOKEN** from `gate-anpr-accounts` → **Environment**, open the
+   accounts site, and create the first admin. Add users under **Users**.
+4. On the gate PC, link it **to the monitoring site** once, then start the
+   cameras:
 
    ```
-   python dashboard.py --link-account-server https://gate-anpr-accounts.onrender.com
+   python dashboard.py --link-account-server https://gate-anpr-monitor.onrender.com
    python anpr.py
    ```
 
-   The first command asks for **SYNC_KEY**, which is in the same Environment
-   tab. After that, Live shows the cameras within seconds.
+   The first command asks for **SYNC_KEY** (in `gate-anpr-accounts` →
+   Environment; the monitoring site uses the same key). After that, Live on
+   the monitoring site shows the cameras within seconds.
 
 ## Free plan limits
 

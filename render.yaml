@@ -1,5 +1,11 @@
-# Render Blueprint for the Gate ANPR online site (admin_site/): online dashboard + accounts.
+# Render Blueprint for the Gate ANPR online sites (code: admin_site/).
 # Render -> New -> Blueprint -> pick this repository. See admin_site/README.md.
+#
+# Two sites, ONE database (so a user added on the accounts site can sign in to
+# the monitoring site at once):
+#   gate-anpr-accounts  admins manage users, see every sign-in
+#   gate-anpr-monitor   live cameras, vehicle log with plate photos, reports,
+#                       watchlist - the gate PC uploads to this one
 databases:
   - name: gate-anpr-accounts-db
     plan: free            # free Postgres expires after 30 days (+14 days grace) - see README
@@ -10,21 +16,53 @@ services:
   - type: web
     name: gate-anpr-accounts
     runtime: python
-    plan: free            # sleeps after 15 min without requests; the gate's sync keeps it awake
+    plan: free            # sleeps after 15 min without visitors (wakes in ~1 min)
     buildCommand: pip install -r admin_site/requirements.txt
     startCommand: python -m admin_site
     healthCheckPath: /healthz
     envVars:
+      - key: SITE
+        value: accounts
+      - key: MONITOR_URL       # change if Render gave the monitoring site another address
+        value: https://gate-anpr-monitor.onrender.com
       - key: PYTHON_VERSION
         value: 3.12.7
       - key: DATABASE_URL
         fromDatabase:
           name: gate-anpr-accounts-db
           property: connectionString
-      - key: SYNC_KEY          # the gate dashboard needs this value (Environment tab)
+      - key: SYNC_KEY          # the gate PC's key (Environment tab); the monitoring site uses the same
         generateValue: true
       - key: SETUP_TOKEN       # needed once, to create the first admin at /setup
         generateValue: true
+      - key: TRUST_PROXY
+        value: "1"
+      - key: TZ
+        value: Asia/Kolkata
+
+  - type: web
+    name: gate-anpr-monitor
+    runtime: python
+    plan: free            # the gate PC's uploads keep it awake while the cameras run
+    buildCommand: pip install -r admin_site/requirements.txt
+    startCommand: python -m admin_site
+    healthCheckPath: /healthz
+    envVars:
+      - key: SITE
+        value: monitor
+      - key: ACCOUNTS_URL      # change if Render gave the accounts site another address
+        value: https://gate-anpr-accounts.onrender.com
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: DATABASE_URL
+        fromDatabase:
+          name: gate-anpr-accounts-db
+          property: connectionString
+      - key: SYNC_KEY
+        fromService:
+          type: web
+          name: gate-anpr-accounts
+          envVarKey: SYNC_KEY
       - key: TRUST_PROXY
         value: "1"
       - key: TZ                # "today" and the hours of the day in Indian time

@@ -82,3 +82,18 @@ form.addEventListener("submit", async (e) => {
     show("error", "Cannot reach the dashboard server. Check the network and try again.");
   }
 });
+
+// Online: say which of the two sites this is (the gate PC's own dashboard has no /api/site).
+fetch("/api/site", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).then((s) => {
+  if (!s || s.site === "all") return;
+  const accounts = s.site === "accounts";
+  const name = accounts ? "Gate ANPR Accounts" : "Gate ANPR Monitoring";
+  document.title = `Sign in · ${name}`;
+  document.querySelectorAll(".login-hero .brand b, .mobile-brand b").forEach((b) => { b.textContent = name; });
+  const lead = document.querySelector(".login-card .lead");
+  if (lead) lead.textContent = accounts ? "Admins: manage who can use the gate dashboard." : "Use the account your admin gave you.";
+  const h1 = document.querySelector(".hero-copy h1");
+  if (h1 && accounts) h1.textContent = "Manage who can watch the main gate.";
+  const p = document.querySelector(".hero-copy p");
+  if (p && accounts) p.textContent = "Add guards and staff, reset passwords and see every sign-in. New users can sign in to the monitoring site right away.";
+}).catch(() => {});

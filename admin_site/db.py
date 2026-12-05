@@ -367,7 +367,11 @@ class AccountDB:
         with self.conn() as c:
             c.execute("DELETE FROM gates WHERE name = ?", (name,))
 
+    site_label = ""     # set by the server: "accounts site" / "monitoring site"
+
     def audit(self, user, action, detail="", ip=""):
+        if not detail and action in ("login", "logout"):
+            detail = self.site_label
         with self.conn() as c:
             c.execute("INSERT INTO audit (at, user_name, action, detail, ip) VALUES (?, ?, ?, ?, ?)",
                       (time.time(), user or "", action, str(detail)[:500], ip or ""))

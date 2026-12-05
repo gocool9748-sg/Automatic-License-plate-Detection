@@ -13,11 +13,17 @@ import account from "./pages/account.js";
 import gates from "./pages/gates.js";
 
 const PAGES = { live, log, reports, watchlist, users, audit, account, gates };
+const MON = ["all", "monitor"], ACC = ["all", "accounts"];
+// [page, label, icon, admins only, only in mode, on which online sites]
 const NAV = [
-  ["Monitor", [["live", "Live", "live"], ["log", "Vehicle log", "list"], ["reports", "Reports", "chart"]]],
-  ["Manage", [["watchlist", "Watchlist", "shield"], ["users", "Users", "users", true], ["gates", "Gate sync", "refresh", true, "cloud"],
-              ["audit", "Audit log", "audit", true]]],
+  ["Monitor", [["live", "Live", "live", false, null, MON], ["log", "Vehicle log", "list", false, null, MON],
+               ["reports", "Reports", "chart", false, null, MON]]],
+  ["Manage", [["watchlist", "Watchlist", "shield", false, null, MON], ["users", "Users", "users", true, null, ACC],
+              ["gates", "Gate sync", "refresh", true, "cloud", MON], ["audit", "Audit log", "audit", true, null, ACC]]],
 ];
+const PAGE_SITES = { live: MON, log: MON, reports: MON, watchlist: MON, gates: MON, users: ACC, audit: ACC };
+const onThisSite = (sites) => !sites || state.site === "all" || sites.includes(state.site);
+const homePage = () => (state.site === "accounts" ? (isAdmin() ? "users" : "account") : "live");
 
 // ------------------------------------------------------------------ alert sound (no audio file needed)
 
@@ -44,17 +50,28 @@ export function playAlertSound(force = false) {
 
 // ------------------------------------------------------------------ shell
 
+function otherSiteLink() {
+  const l = state.links || {};
+  if (state.site === "monitor" && isAdmin() && l.accounts)
+    return `<div class="nav-label">Other site</div><nav class="nav"><a href="${esc(l.accounts)}" target="_blank" rel="noopener">${icon("users")}<span>Manage users ↗</span></a></nav>`;
+  if (state.site === "accounts" && l.monitor)
+    return `<div class="nav-label">Other site</div><nav class="nav"><a href="${esc(l.monitor)}" target="_blank" rel="noopener">${icon("live")}<span>Open monitoring ↗</span></a></nav>`;
+  return "";
+}
+
 function shell() {
   const me = state.me;
   document.getElementById("app").innerHTML = `
     <div class="app" id="shell">
       <aside class="sidebar" id="sidebar" aria-label="Main">
-        <div class="side-brand"><span class="logo">${icon("scan")}</span><div><b>Gate ANPR</b><small>${state.mode === "cloud" ? "Online dashboard" : "Main gate · vehicle log"}</small></div></div>
+        <div class="side-brand"><span class="logo">${icon(state.site === "accounts" ? "users" : "scan")}</span><div><b>Gate ANPR</b><small>${
+          state.site === "accounts" ? "User accounts" : state.site === "monitor" ? "Monitoring" : state.mode === "cloud" ? "Online dashboard" : "Main gate · vehicle log"}</small></div></div>
         ${NAV.map(([group, items]) => {
-          const visible = items.filter(([, , , adminOnly, mode]) => (!adminOnly || isAdmin()) && (!mode || mode === state.mode));
+          const visible = items.filter(([, , , adminOnly, mode, sites]) => (!adminOnly || isAdmin()) && (!mode || mode === state.mode) && onThisSite(sites));
           return visible.length ? `<div class="nav-label">${group}</div><nav class="nav">${visible.map(([id, label, ic]) =>
             `<a href="#/${id}" data-nav="${id}">${icon(ic)}<span>${label}</span>${id === "live" ? '<span class="count" id="nav-alerts" hidden></span>' : ""}</a>`).join("")}</nav>` : "";
         }).join("")}
+        ${otherSiteLink()}
         <div class="side-foot">
           <div class="conn" id="conn"><span class="dot good pulse"></span><span>Connected</span></div>
           <div class="side-user">
@@ -91,6 +108,10 @@ let current = null;   // { timers, cleanups, keys }
 function mount() {
   const { page: id, params } = parseHash();
   hideTip();
+  if (PAGES[id] && !onThisSite(PAGE_SITES[id])) {
+    history.replaceState(null, "", `#/${homePage()}`);
+    return mount();
+  }
   const pg = PAGES[id];
   if (current) {
     current.timers.forEach(clearInterval);
@@ -215,16 +236,23 @@ async function boot() {
   state.categories = me.categories;
   state.accounts = me.accounts || null;
   state.mode = me.mode || "local";
-  try { state.options = await api("/api/options", { quiet: true }); } catch { /* filters fill in later */ }
+  state.site = me.site || "all";
+  state.links = me.links || {};
+  const monitoring = state.site !== "accounts";
+  if (monitoring) {
+    try { state.options = await api("/api/options", { quiet: true }); } catch { /* filters fill in later */ }
+  }
   shell();
-  if (!location.hash) history.replaceState(null, "", "#/live");
+  if (!location.hash) history.replaceState(null, "", `#/${homePage()}`);
   mount();
   window.addEventListener("hashchange", mount);
   on("online", connection);
-  on("alerts-changed", pollAlerts);
-  pollAlerts();
-  setInterval(() => { if (!document.hidden) pollAlerts(); }, 4000);
-  setInterval(() => { if (!document.hidden) api("/api/options", { quiet: true }).then((o) => { state.options = o; }).catch(() => {}); }, 60000);
+  if (monitoring) {          // the accounts site has no cameras, vehicles or alerts
+    on("alerts-changed", pollAlerts);
+    pollAlerts();
+    setInterval(() => { if (!document.hidden) pollAlerts(); }, 4000);
+    setInterval(() => { if (!document.hidden) api("/api/options", { quiet: true }).then((o) => { state.options = o; }).catch(() => {}); }, 60000);
+  }
   document.addEventListener("keydown", (e) => {
     if (e.target.closest("input, textarea, select, [contenteditable]") || e.ctrlKey || e.metaKey || e.altKey) return;
     if (document.querySelector("dialog[open]")) return;
